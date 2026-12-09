@@ -11,6 +11,18 @@ struct MotionContentView: View {
 
     var body: some View {
         HStack(spacing: 0) {
+            if model.showsGrid {
+                FolderGrid(browser: model.browser,
+                           open: { url in
+                               model.browser.selection = [url]
+                               model.showsGrid = false
+                               model.open(url)
+                           },
+                           close: { model.showsGrid = false },
+                           flag: { model.flagSelection($0) },
+                           flagOne: { model.flag($1, for: [$0]) },
+                           duplicate: { model.duplicate($0) })
+            } else {
             if showSidebar {
                 FolderSidebar(browser: model.browser,
                               open: { model.open($0) },
@@ -19,7 +31,10 @@ struct MotionContentView: View {
                               flagOne: { model.flag($1, for: [$0]) },
                               pasteToSelected: { model.pasteLookToSelected() },
                               exportSelected: { MotionPanels.exportSelected(model) },
-                              cancelBatch: { model.cancelExport() })
+                              cancelBatch: { model.cancelExport() },
+                              duplicate: { model.duplicate($0) },
+                              deleteDuplicates: { DuplicatePanels.confirmDelete($0) { model.deleteDuplicates($0) } },
+                              showGrid: { model.showsGrid = true })
                     .equatable()
                     .id(textSize)
                 Divider()
@@ -31,6 +46,7 @@ struct MotionContentView: View {
             Divider()
             MotionInspector(model: model, onExport: chooseExport, onExportLUT: chooseLUTExport)
                 .id(textSize)
+            }
         }
         .frame(minWidth: 1080, minHeight: 680)
         .background(Color(nsColor: .windowBackgroundColor))

@@ -1,6 +1,7 @@
 #include "FolderBrowser.h"
 
 #include "AppSettings.h"
+#include "Duplicates.h"
 #include "MotionDocument.h"
 #include "RawUnpack.h"
 #include "Thumbnails.h"
@@ -50,12 +51,12 @@ QCollator byName()
 
 QString FolderBrowser::Item::name() const
 {
-    return QFileInfo(path).fileName();
+    return duplicates::name(path);
 }
 
 FolderBrowser::FolderBrowser(Kind kind, const AppData &data, QObject *parent)
     : QObject(parent), m_kind(kind), m_order(foldersByDateShot() ? Order::DateShot : Order::Name),
-      m_thumbnails(std::make_unique<ThumbnailStore>(kind, data))
+      m_thumbnails(std::make_unique<ThumbnailStore>(kind, data)), m_data(data)
 {
     browsers().push_back(this);
 }
@@ -117,7 +118,8 @@ std::map<QString, qint64> FolderBrowser::shotDates(const std::vector<QString> &p
     std::atomic<size_t> next{0};
     const auto work = [&] {
         for (size_t i = next++; i < paths.size(); i = next++) {
-            const QString &path = paths[i];
+            // a duplicate was shot when its file was
+            const QString path = duplicates::file(paths[i]);
             qint64 when = 0;
             if (kind == Kind::Pictures)
                 when = captureTimeWithLibRaw(path.toStdString());
@@ -270,6 +272,30 @@ void FolderBrowser::setSavesSidecars(bool on)
     emit stateChanged();
 }
 
+ThumbnailStore &FolderBrowser::gridThumbnails()
+{
+    if (!m_gridThumbnails) {
+        m_gridThumbnails = std::make_unique<ThumbnailStore>(m_kind, m_data, gridSide);
+        m_gridThumbnails->limit = 200;
+    }
+    return *m_gridThumbnails;
+}
+
+void FolderBrowser::requestGridThumbnail(const QString &path)
+{
+    const QImage interim = m_thumbnails->image(path);
+    if (m_kind == Kind::Pictures)
+        gridThumbnails().request(path, ownEdits(path), interim);
+    else
+        gridThumbnails().requestClip(path, ownGrade(path), interim);
+}
+
+void FolderBrowser::closeGrid()
+{
+    if (m_gridThumbnails)
+        m_gridThumbnails->forgetAll();
+}
+
 void FolderBrowser::requestThumbnail(const QString &path)
 {
     if (m_kind == Kind::Pictures)
@@ -322,10 +348,20 @@ void FolderBrowser::show(const QString &folder, std::vector<Item> items,
     if (folder != m_folder)
         m_shotDates.clear();
     m_folder = folder;
+    // the files, and their duplicates the records keep and have not deleted
+    std::map<QString, qint64> sizes;
+    for (const Item &item : items)
+        sizes[item.path] = item.size;
+    for (const auto &[path, record] : records)
+        if (duplicates::isDuplicate(path) && !record.removed)
+            if (const auto file = sizes.find(duplicates::file(path)); file != sizes.end())
+                items.push_back(Item{path, file->second});
     m_items = ordered(std::move(items));
     m_flags.clear();
     m_edited.clear();
     for (const auto &[path, record] : records) {
+        if (record.removed)
+            continue;
         if (record.flag)
             m_flags[path] = *record.flag;
         // a picture's settings of its own, a clip's look
@@ -338,6 +374,7 @@ void FolderBrowser::show(const QString &folder, std::vector<Item> items,
             kept.insert(path);
     m_selection = std::move(kept);
     m_thumbnails->forgetAll();
+    closeGrid();
     emit listChanged();
     emit selectionChanged();
     emit stateChanged();
@@ -365,8 +402,45 @@ void FolderBrowser::markEdited(const QString &path)
         emit rowsChanged();
 }
 
-QString FolderBrowser::canonical(const QString &path)
+void FolderBrowser::addDuplicate(const QString &item, std::optional<Flag> flag, bool edited)
 {
+    const auto file = std::find_if(m_items.begin(), m_items.end(),
+                                   [&](const Item &i) { return i.path == duplicates::file(item); });
+    if (file == m_items.end()
+        || std::any_of(m_items.begin(), m_items.end(), [&](const Item &i) { return i.path == item; }))
+        return;
+    std::vector<Item> items = m_items;
+    items.push_back(Item{item, file->size});
+    if (flag)
+        m_flags[item] = *flag;
+    if (edited)
+        m_edited.insert(item);
+    m_items = ordered(std::move(items));
+    emit listChanged();
+    emit stateChanged();
+}
+
+void FolderBrowser::removeDuplicates(const std::set<QString> &items)
+{
+    m_items.erase(std::remove_if(m_items.begin(), m_items.end(), [&](const Item &i) { return items.count(i.path); }),
+                  m_items.end());
+    for (const QString &item : items) {
+        m_selection.erase(item);
+        m_flags.erase(item);
+        m_edited.erase(item);
+    }
+    emit listChanged();
+    emit selectionChanged();
+    emit stateChanged();
+}
+
+QString FolderBrowser::canonical(const QString &item)
+{
+    // a duplicate keeps its number on its file's spelling; a path that is on
+    // disk as it is spelled is no duplicate
+    if (duplicates::isDuplicate(item) && !QFileInfo::exists(item))
+        return duplicates::of(canonical(duplicates::file(item)), duplicates::number(item));
+    const QString &path = item;
     const QFileInfo info(path);
     const QString canonical = info.canonicalFilePath();
     return canonical.isEmpty() ? QDir::cleanPath(info.absoluteFilePath()) : canonical;

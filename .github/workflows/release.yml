@@ -22,7 +22,7 @@ jobs:
     # not macos-latest, so a new default cannot change the SDK unnoticed.
     runs-on: macos-26
     steps:
-      - uses: actions/checkout@v5
+      - uses: actions/checkout@v7
 
       - name: The Metal compiler, for the shaders compiled ahead
         # Xcode 26 and later fetch it as a component of its own; build.sh
@@ -42,7 +42,7 @@ jobs:
           shasum -a 256 "FLX Film Lab.dmg" > "FLX Film Lab.dmg.sha256"
           for pack in FLX-Film-Lab-V-Log-LUTs-*.zip; do shasum -a 256 "$pack" > "$pack.sha256"; done
 
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7
         with:
           name: mac
           path: |
@@ -60,7 +60,7 @@ jobs:
     # checks every source and writes how it was built beside the DLLs).
     runs-on: macos-26
     steps:
-      - uses: actions/checkout@v5
+      - uses: actions/checkout@v7
       - name: Install mingw-w64, nasm and pkg-config
         run: brew install mingw-w64 nasm pkgconf
       - name: Build FFmpeg
@@ -71,7 +71,7 @@ jobs:
             exit 1
           fi
           cat ffmpeg.log
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7
         with:
           name: ffmpeg
           path: windows/build/ffmpeg
@@ -81,11 +81,11 @@ jobs:
     needs: ffmpeg
     runs-on: windows-2025-vs2026
     steps:
-      - uses: actions/checkout@v5
+      - uses: actions/checkout@v7
         with:
           submodules: true
 
-      - uses: actions/download-artifact@v4
+      - uses: actions/download-artifact@v8
         with:
           name: ffmpeg
           path: windows/build/ffmpeg
@@ -142,7 +142,7 @@ jobs:
               Set-Content -NoNewline -Encoding ascii "$($_.FullName).sha256"
           }
 
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7
         with:
           name: windows
           path: |
@@ -155,11 +155,11 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       # the Mac's and Windows' files, not FFmpeg's, which the installer carries
-      - uses: actions/download-artifact@v4
+      - uses: actions/download-artifact@v8
         with:
           name: mac
           path: assets
-      - uses: actions/download-artifact@v4
+      - uses: actions/download-artifact@v8
         with:
           name: windows
           path: assets

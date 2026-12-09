@@ -1,6 +1,7 @@
 #include "Thumbnails.h"
 
 #include "DisplayColour.h"
+#include "Duplicates.h"
 
 #include "MotionEngine.h"
 #include "Paths.h"
@@ -37,13 +38,16 @@ QString hashed(const QString &text)
     return QString::fromLatin1(QCryptographicHash::hash(text.toUtf8(), QCryptographicHash::Sha256).left(16).toHex());
 }
 
-QString keyFor(const QString &path, const QJsonObject &settings)
+// The key of an item's print: the file as it is on disk, the settings, the
+// app. One folder an item, so a duplicate's print never clears its file's.
+QString keyFor(const QString &path, const QJsonObject &settings, int side)
 {
-    const QFileInfo info(path);
+    const QFileInfo info(duplicates::file(path));
     const QString made = ImageLibrary::software() + QLatin1Char('|')
         + QString::number(info.lastModified().toSecsSinceEpoch()) + QLatin1Char('|') + QString::number(info.size())
         + QLatin1Char('|') + QString::fromUtf8(QJsonDocument(settings).toJson(QJsonDocument::Compact));
-    return hashed(path) + QLatin1Char('/') + hashed(made);
+    const QString item = side == ThumbnailStore::size ? path : path + QStringLiteral("@") + QString::number(side);
+    return hashed(item) + QLatin1Char('/') + hashed(made);
 }
 
 const ProfilePack *tryPack(PackLibrary &packs, const std::string &stock)
@@ -125,10 +129,12 @@ public:
 
     // The print of a picture with settings of its own: decoded small, metered
     // on that decode as it would be on screen, printed with its settings.
-    QImage print(const QString &path, const Look &edits)
+    QImage print(const QString &item, const Look &edits, int side)
     {
         if (!m_engine)
             m_engine = std::make_unique<RenderEngine>(m_data);
+        // a duplicate prints from its file
+        const QString path = duplicates::file(item);
         DecodeKey key;
         key.path = path;
         key.whiteBalance = decodeName(edits.whiteBalance);
@@ -136,7 +142,7 @@ public:
         key.reference = film && !film->referenceIlluminant.empty() ? film->referenceIlluminant : "D55";
         key.temperature = edits.customTemperature;
         key.tint = edits.customTint;
-        key.maxDimension = 512;
+        key.maxDimension = std::max(512, side);
         const RenderEngine::Source source = m_engine->setPicture(m_engine->decode(key), path);
         const auto output = m_engine->render(edits.recipe, source.id);
         return output ? output->image : QImage();
@@ -145,10 +151,11 @@ public:
     // A frame of a clip a tenth of the way in (at most a second), turned as
     // it plays: as a player shows log footage, or graded with `grade`, read
     // as the preview reads it and metered as Auto exposure meters the clip.
-    QImage clipFrame(const QString &path, const std::optional<MotionLook> &grade)
+    QImage clipFrame(const QString &item, const std::optional<MotionLook> &grade, int side)
     {
         if (!m_motion)
             m_motion = std::make_unique<MotionEngine>(m_data.packs);
+        const QString path = duplicates::file(item);
         const int id = ++m_clipID;
         const ClipInfo info = m_motion->open(path, id);
         MotionEngine::Request r;
@@ -173,7 +180,7 @@ public:
         } else {
             r.mode = FramePipeline::Mode::Log;
         }
-        const double scale = std::min(1.0, double(ThumbnailStore::size) / std::max(info.width, info.height));
+        const double scale = std::min(1.0, double(side) / std::max(info.width, info.height));
         r.size = QSize(std::max(1, int(std::lround(info.width * scale))), std::max(1, int(std::lround(info.height * scale))));
         const auto output = m_motion->render(r);
         if (!output || output->image.isNull())
@@ -210,8 +217,8 @@ private:
     int m_clipID = 0;
 };
 
-ThumbnailStore::ThumbnailStore(FolderBrowser::Kind kind, const AppData &data, QObject *parent)
-    : QObject(parent), m_kind(kind), m_data(data)
+ThumbnailStore::ThumbnailStore(FolderBrowser::Kind kind, const AppData &data, int side, QObject *parent)
+    : QObject(parent), m_kind(kind), m_data(data), m_side(side)
 {
     m_previews.setMaxThreadCount(3);
     m_previews.setThreadPriority(QThread::LowPriority);
@@ -244,17 +251,17 @@ QImage ThumbnailStore::shown(const QString &path) const
     return converted.second;
 }
 
-QString ThumbnailStore::printKey(const QString &path, const Look &edits)
+QString ThumbnailStore::printKey(const QString &path, const Look &edits, int side)
 {
     return keyFor(path, QJsonObject{{"recipe", recipeToJson(edits.recipe)},
                                     {"whiteBalance", whiteBalanceName(edits.whiteBalance)},
                                     {"customTemperature", edits.customTemperature},
-                                    {"customTint", edits.customTint}});
+                                    {"customTint", edits.customTint}}, side);
 }
 
-QString ThumbnailStore::printKey(const QString &path, const MotionLook &grade)
+QString ThumbnailStore::printKey(const QString &path, const MotionLook &grade, int side)
 {
-    return keyFor(path, motionLookToJson(grade));
+    return keyFor(path, motionLookToJson(grade), side);
 }
 
 void ThumbnailStore::touch(const QString &path)
@@ -262,7 +269,7 @@ void ThumbnailStore::touch(const QString &path)
     m_lastUsed[path] = ++m_clock;
 }
 
-void ThumbnailStore::request(const QString &path, const std::optional<Look> &edits)
+void ThumbnailStore::request(const QString &path, const std::optional<Look> &edits, const QImage &interim)
 {
     touch(path);
     if (!edits) {
@@ -274,19 +281,23 @@ void ThumbnailStore::request(const QString &path, const std::optional<Look> &edi
         readPreview(path);
         return;
     }
-    const QString key = printKey(path, *edits);
+    const QString key = printKey(path, *edits, m_side);
     if (const auto it = m_shownPrint.find(path); it != m_shownPrint.end() && it->second == key)
         return;
     if (QImage cached = loadCached(key); !cached.isNull()) {
         put(std::move(cached), path, key);
         return;
     }
-    if (!m_images.count(path))
-        readPreview(path);
+    if (!m_images.count(path)) {
+        if (!interim.isNull())
+            put(interim, path, {});
+        else
+            readPreview(path);
+    }
     makePrint(path, *edits, key);
 }
 
-void ThumbnailStore::requestClip(const QString &path, const std::optional<MotionLook> &grade)
+void ThumbnailStore::requestClip(const QString &path, const std::optional<MotionLook> &grade, const QImage &interim)
 {
     touch(path);
     if (!grade) {
@@ -298,26 +309,30 @@ void ThumbnailStore::requestClip(const QString &path, const std::optional<Motion
         readPreview(path);
         return;
     }
-    const QString key = printKey(path, *grade);
+    const QString key = printKey(path, *grade, m_side);
     if (const auto it = m_shownPrint.find(path); it != m_shownPrint.end() && it->second == key)
         return;
     if (QImage cached = loadCached(key); !cached.isNull()) {
         put(std::move(cached), path, key);
         return;
     }
-    if (!m_images.count(path))
-        readPreview(path);
+    if (!m_images.count(path)) {
+        if (!interim.isNull())
+            put(interim, path, {});
+        else
+            readPreview(path);
+    }
     if (!m_printing.insert(key).second)
         return;
     if (!m_worker)
         m_worker = std::make_unique<ThumbnailWorker>(m_data);
     const MotionLook look = *grade;
-    m_worker->post(m_worker->round(), [path, look](ThumbnailWorker &w) { return w.clipFrame(path, look); }, this,
-                   [this, path, key](QImage image) {
+    m_worker->post(m_worker->round(), [path, look, side = m_side](ThumbnailWorker &w) { return w.clipFrame(path, look, side); },
+                   this, [this, path, key](QImage image) {
                        m_printing.erase(key);
                        if (image.isNull())
                            return;
-                       QImage shrunk = shrink(image);
+                       QImage shrunk = shrink(image, m_side);
                        QThreadPool::globalInstance()->start([shrunk, key] { saveCached(shrunk, key); });
                        put(std::move(shrunk), path, key);
                    });
@@ -325,10 +340,10 @@ void ThumbnailStore::requestClip(const QString &path, const std::optional<Motion
 
 void ThumbnailStore::setPrint(const QImage &image, const QString &path, const Look &edits)
 {
-    QImage shrunk = shrink(image);
+    QImage shrunk = shrink(image, m_side);
     if (shrunk.isNull())
         return;
-    const QString key = printKey(path, edits);
+    const QString key = printKey(path, edits, m_side);
     QThreadPool::globalInstance()->start([shrunk, key] { saveCached(shrunk, key); });
     put(std::move(shrunk), path, key);
 }
@@ -349,6 +364,7 @@ void ThumbnailStore::refreshClips(const std::vector<std::pair<QString, MotionLoo
 
 void ThumbnailStore::forgetAll()
 {
+    ++m_round;
     m_previews.clear();
     if (m_worker)
         m_worker->cancelAll();
@@ -404,20 +420,22 @@ void ThumbnailStore::readPreview(const QString &path)
         // a frame of the clip, as a player shows it, on the worker's decoder
         if (!m_worker)
             m_worker = std::make_unique<ThumbnailWorker>(m_data);
-        m_worker->post(m_worker->round(), [path](ThumbnailWorker &w) { return w.clipFrame(path, std::nullopt); },
+        m_worker->post(m_worker->round(),
+                       [path, side = m_side](ThumbnailWorker &w) { return w.clipFrame(path, std::nullopt, side); },
                        this, [this, path](QImage image) {
                            m_reading.erase(path);
                            // a graded frame that came in meanwhile stays
                            if (!image.isNull() && !m_shownPrint.count(path))
-                               put(shrink(image), path, {});
+                               put(shrink(image, m_side), path, {});
                        });
         return;
     }
     QPointer<ThumbnailStore> self(this);
-    m_previews.start([self, path] {
-        QImage image = cameraPreview(path);
-        QMetaObject::invokeMethod(qApp, [self, path, image = std::move(image)]() mutable {
-            if (!self)
+    m_previews.start([self, path, side = m_side, round = m_round] {
+        QImage image = cameraPreview(duplicates::file(path), side);
+        QMetaObject::invokeMethod(qApp, [self, path, round, image = std::move(image)]() mutable {
+            // one read before forgetAll goes nowhere
+            if (!self || self->m_round != round)
                 return;
             self->m_reading.erase(path);
             // a print that came in meanwhile stays
@@ -433,12 +451,12 @@ void ThumbnailStore::makePrint(const QString &path, const Look &edits, const QSt
         return;
     if (!m_worker)
         m_worker = std::make_unique<ThumbnailWorker>(m_data);
-    m_worker->post(m_worker->round(), [path, edits](ThumbnailWorker &w) { return w.print(path, edits); }, this,
-                   [this, path, key](QImage image) {
+    m_worker->post(m_worker->round(), [path, edits, side = m_side](ThumbnailWorker &w) { return w.print(path, edits, side); },
+                   this, [this, path, key](QImage image) {
                        m_printing.erase(key);
                        if (image.isNull())
                            return;
-                       QImage shrunk = shrink(image);
+                       QImage shrunk = shrink(image, m_side);
                        QThreadPool::globalInstance()->start([shrunk, key] { saveCached(shrunk, key); });
                        put(std::move(shrunk), path, key);
                    });
@@ -457,8 +475,9 @@ QImage ThumbnailStore::shrink(const QImage &image, int size)
         .convertToFormat(QImage::Format_RGB32);
 }
 
-QImage ThumbnailStore::cameraPreview(const QString &path)
+QImage ThumbnailStore::cameraPreview(const QString &path, int want)
 {
+    const int size = want;
     const QString suffix = QFileInfo(path).suffix().toLower();
     const bool rendered = suffix == "jpg" || suffix == "jpeg" || suffix == "png" || suffix == "tif" || suffix == "tiff";
     if (!rendered) {
@@ -504,7 +523,7 @@ QImage ThumbnailStore::cameraPreview(const QString &path)
                     LibRaw::dcraw_clear_mem(thumb);
                 // the preview is the sensor's way up; the file says which way stands it up
                 if (!image.isNull())
-                    return shrink(image.transformed(upright(raw->imgdata.sizes.flip)));
+                    return shrink(image.transformed(upright(raw->imgdata.sizes.flip)), size);
             }
         }
     }
@@ -515,7 +534,7 @@ QImage ThumbnailStore::cameraPreview(const QString &path)
         const double scale = double(2 * size) / std::max(full.width(), full.height());
         reader.setScaledSize(QSize(int(full.width() * scale), int(full.height() * scale)));
     }
-    return shrink(reader.read());
+    return shrink(reader.read(), size);
 }
 
 // MARK: - The disk cache: one print a picture, the newest

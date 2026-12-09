@@ -3,6 +3,8 @@
 #include "AppSettings.h"
 #include "DisplayColour.h"
 #include "Document.h"
+#include "Duplicates.h"
+#include "FolderGrid.h"
 #include "FolderSidebar.h"
 #include "HEVCLevels.h"
 #include "Inspector.h"
@@ -14,6 +16,7 @@
 #include "SettingsDialog.h"
 #include "Theme.h"
 #include "Thumbnails.h"
+#include "UpdateCheck.h"
 #include "Vocabulary.h"
 #include "Widgets.h"
 
@@ -30,6 +33,7 @@
 #include <QHoverEvent>
 #include <QImageReader>
 #include <QMouseEvent>
+#include <QPushButton>
 #include <QLabel>
 #include <QListView>
 #include <QAbstractScrollArea>
@@ -1376,6 +1380,286 @@ void orderChecks(MainWindow &window, Document &doc, MotionDocument &motion, cons
           QStringLiteral("and a file with none goes by when it was made"));
 }
 
+// Duplicates (Duplicates.h, tests/app's duplicates): a second edit of a
+// picture, listed right after it, with settings, a flag and a history of its
+// own and no second file; its sidecar A.NEF.2.flx; its export named apart;
+// deleted, it stays deleted; and a clip's.
+void duplicateChecks(Document &doc, MotionDocument &motion, const QString &pictures, const QString &clips,
+                     const QString &scratch)
+{
+    using Flag = ImageLibrary::Flag;
+    std::printf("duplicates\n");
+    const QString roll = QDir(scratch).filePath(QStringLiteral("Duplicates"));
+    QDir().mkpath(roll);
+    QStringList copied;
+    for (const FolderBrowser::Item &item : FolderBrowser::listing(pictures, FolderBrowser::Kind::Pictures)) {
+        if (copied.size() == 2)
+            break;
+        QFile::copy(item.path, QDir(roll).filePath(item.name()));
+        copied << item.name();
+    }
+    if (copied.size() < 2) {
+        check(false, QStringLiteral("two RAW files to duplicate in %1").arg(pictures));
+        return;
+    }
+    auto names = [&] {
+        QStringList out;
+        for (const FolderBrowser::Item &item : doc.browser().items())
+            out << item.name();
+        return out;
+    };
+    auto settled = [&] {
+        return waitUntil([&] { return doc.hasImage() && !doc.isDecoding() && !doc.isRendering(); }, 60000);
+    };
+    const bool sidecarsBefore = doc.browser().savesSidecars();
+    doc.browser().setSavesSidecars(true);
+    doc.openFolder(roll);
+    settled();
+    const QString a = doc.browser().items().front().path, a2 = duplicates::of(a, 2), a3 = duplicates::of(a, 3);
+    Recipe recipe = doc.recipe();
+    recipe.autoExposure = false;
+    recipe.exposureEV = 0.5;
+    doc.setRecipe(recipe);
+    settled();
+    doc.flagSelection(Flag::Pick);
+    doc.duplicate();
+    check(settled() && doc.filePath() == a2 && names() == QStringList({copied[0], copied[0] + " 2", copied[1]})
+              && doc.recipe().exposureEV == 0.5 && doc.browser().flag(a2) == Flag::Pick
+              && doc.browser().selection() == std::set<QString>{a2} && !doc.history().undoName(),
+          QStringLiteral("Duplicate lists %1 2 after %1 with its settings and flag, and opens it: %2")
+              .arg(copied[0], names().join(", ")));
+    recipe = doc.recipe();
+    recipe.exposureEV = -0.5;
+    doc.setRecipe(recipe);
+    settled();
+    doc.flagSelection(std::nullopt);
+    const bool recorded = waitUntil([&] {
+        const auto r = doc.library().record(a2);
+        return r && r->edits && r->edits->recipe.exposureEV == -0.5;
+    }, 5000);
+    doc.library().finishWriting();
+    const auto own = doc.library().record(a);
+    check(recorded && own && own->edits && own->edits->recipe.exposureEV == 0.5 && doc.browser().flag(a) == Flag::Pick
+              && !doc.browser().flag(a2),
+          QStringLiteral("the duplicate keeps settings and a flag of its own, the file its own"));
+    const auto sidecar2 = ImageLibrary::readSidecar(a + QStringLiteral(".2.flx"));
+    check(sidecar2 && sidecar2->edits && sidecar2->edits->recipe.exposureEV == -0.5,
+          QStringLiteral("its settings in %1.2.flx beside %1.flx, which stays the file's").arg(copied[0]));
+    doc.open(a);
+    check(settled() && doc.filePath() == a && doc.recipe().exposureEV == 0.5, QStringLiteral("the file opens with its own settings"));
+    doc.showNeighbour(1);
+    check(settled() && doc.filePath() == a2 && doc.recipe().exposureEV == -0.5 && doc.history().undoName(),
+          QStringLiteral("Next in Folder steps to the duplicate, its own history with it"));
+    doc.duplicate();
+    check(settled() && doc.filePath() == a3 && names() == QStringList({copied[0], copied[0] + " 2", copied[0] + " 3", copied[1]}),
+          QStringLiteral("a duplicate of a duplicate is %1 3: %2").arg(copied[0], names().join(", ")));
+
+    const QString out = QDir(scratch).filePath(QStringLiteral("Duplicate prints"));
+    QDir().mkpath(out);
+    doc.browser().setSelection({a, a2, a3});
+    doc.exportSelected(out, ExportFormat::Jpeg, 160);
+    const bool batch = waitUntil([&] { return !doc.browser().batch(); }, 300000);
+    const QStringList made = QDir(out).entryList(QDir::Files, QDir::Name);
+    const QString stem = QFileInfo(a).completeBaseName();
+    auto starting = [&](const QString &start) {
+        return std::count_if(made.begin(), made.end(), [&](const QString &n) { return n.startsWith(start); });
+    };
+    check(batch && made.size() == 3 && starting(stem + "_") == 1 && starting(stem + "-2_") == 1 && starting(stem + "-3_") == 1,
+          QStringLiteral("each printed apart, the duplicates' names numbered: %1").arg(made.join(", ")));
+
+    ImageLibrary elsewhere(QDir(scratch).filePath(QStringLiteral("Library elsewhere")));
+    std::vector<std::pair<QString, qint64>> files;
+    for (const FolderBrowser::Item &item : FolderBrowser::listing(roll, FolderBrowser::Kind::Pictures))
+        files.emplace_back(item.path, item.size);
+    const auto found = elsewhere.load(roll, files);
+    check(found.count(a2) && found.count(a3) && found.at(a2).edits && found.at(a2).edits->recipe.exposureEV == -0.5,
+          QStringLiteral("found from their sidecars alone, as on another PC or the Mac"));
+
+    doc.deleteDuplicates({a2, doc.browser().items().back().path});
+    doc.library().finishWriting();
+    const auto removed = ImageLibrary::readSidecar(a + QStringLiteral(".2.flx"));
+    check(names() == QStringList({copied[0], copied[0] + " 3", copied[1]}) && doc.library().record(a2)
+              && doc.library().record(a2)->removed && removed && removed->removed && QFileInfo::exists(a)
+              && doc.library().nextDuplicateNumber(a) == 4,
+          QStringLiteral("Delete Duplicate takes %1 2 alone, never a file, and its number is not taken again: %2")
+              .arg(copied[0], names().join(", ")));
+    doc.open(a3);
+    settled();
+    doc.deleteDuplicates({a3});
+    check(settled() && doc.filePath() == a && names() == QStringList({copied[0], copied[1]})
+              && doc.recipe().exposureEV == 0.5,
+          QStringLiteral("a duplicate on screen deleted gives way to its file"));
+    doc.browser().setSavesSidecars(sidecarsBefore);
+
+    if (clips.isEmpty())
+        return;
+    std::printf("duplicates of a clip\n");
+    const std::vector<FolderBrowser::Item> all = FolderBrowser::listing(clips, FolderBrowser::Kind::Clips);
+    if (all.empty())
+        return;
+    const FolderBrowser::Item smallest = *std::min_element(
+        all.begin(), all.end(), [](const auto &x, const auto &y) { return x.size < y.size; });
+    const QString reels = QDir(scratch).filePath(QStringLiteral("Duplicate clips"));
+    QDir().mkpath(reels);
+    QFile::copy(smallest.path, QDir(reels).filePath(smallest.name()));
+    motion.openFolder(reels);
+    waitUntil([&] { return !motion.clipPath().isEmpty() && !motion.isOpening(); }, 60000);
+    const QString clip = motion.clipPath(), clip2 = duplicates::of(clip, 2);
+    motion.duplicate();
+    const bool opened = waitUntil([&] { return motion.clipPath() == clip2 && !motion.isOpening(); }, 60000);
+    QStringList clipNames;
+    for (const FolderBrowser::Item &item : motion.browser().items())
+        clipNames << item.name();
+    check(opened && clipNames == QStringList({smallest.name(), smallest.name() + " 2"}),
+          QStringLiteral("Duplicate lists the clip's duplicate after it and plays it: %1").arg(clipNames.join(", ")));
+    motion.deleteDuplicates({clip2});
+    check(waitUntil([&] { return motion.clipPath() == clip && !motion.isOpening(); }, 60000)
+              && motion.browser().items().size() == 1,
+          QStringLiteral("deleted, its clip comes back on screen"));
+}
+
+// The grid (FolderGrid, tests/app's gridPictures): the folder filling the
+// window, its pictures at 768 px, cells widened to fill it; P and U flag from
+// it; the arrow keys move without opening anything; Return opens the picture
+// in the editor; closing lets its pictures go.
+void gridChecks(MainWindow &window, Document &doc, const QString &scratch)
+{
+    using Flag = ImageLibrary::Flag;
+    std::printf("the grid\n");
+    window.setMode(MainWindow::Mode::Stills);
+    window.openFile(QDir(scratch).filePath(QStringLiteral("Roll")));
+    waitUntil([&] { return doc.hasImage() && !doc.isDecoding() && !doc.isRendering(); }, 60000);
+    const QString onScreen = doc.filePath();
+    window.setGridShown(true);
+    FolderGrid *grid = window.grid(MainWindow::Mode::Stills);
+    QCoreApplication::processEvents();
+    const int rows = grid->list()->model()->rowCount();
+    check(window.gridShown() && grid->isVisible() && rows == int(doc.browser().shown().size()) && grid->cursor() == onScreen,
+          QStringLiteral("View > Grid shows the folder's %1 pictures in the editor's place, the one on screen chosen").arg(rows));
+    // a picture with no settings of its own: the camera's preview at the
+    // grid's size; one with: the sidebar's print at once, then its own
+    QString plain, edited;
+    for (const FolderBrowser::Item &item : doc.browser().shown())
+        (doc.browser().edited().count(item.path) ? edited : plain) = item.path;
+    auto longSide = [&](const QString &path) {
+        const QImage image = doc.browser().gridThumbnails().image(path);
+        return std::max(image.width(), image.height());
+    };
+    check(!plain.isEmpty() && waitUntil([&] { return longSide(plain) == FolderBrowser::gridSide; }, 30000),
+          QStringLiteral("its pictures %1 px on the long side").arg(plain.isEmpty() ? 0 : longSide(plain)));
+    check(!edited.isEmpty() && waitUntil([&] { return longSide(edited) == FolderBrowser::gridSide; }, 90000),
+          QStringLiteral("an edited picture's own print, %1 px, after the sidebar's").arg(edited.isEmpty() ? 0 : longSide(edited)));
+    const int room = grid->list()->viewport()->width(), cell = grid->cellWidth();
+    const int count = room / (cell + 12);
+    check(cell >= 140 && count >= 1 && room - count * (cell + 12) < cell + 12,
+          QStringLiteral("cells %1 px wide, %2 to a row, filling the window's %3").arg(cell).arg(count).arg(room));
+
+    auto press = [&](int key, Qt::KeyboardModifiers modifiers = Qt::NoModifier) {
+        QKeyEvent down(QEvent::KeyPress, key, modifiers);
+        QCoreApplication::sendEvent(grid->list(), &down);
+        QCoreApplication::processEvents();
+    };
+    press(Qt::Key_P);
+    check(doc.browser().flag(onScreen) == Flag::Pick, QStringLiteral("P picks the picture chosen"));
+    press(Qt::Key_U);
+    check(!doc.browser().flag(onScreen), QStringLiteral("U unflags it"));
+    press(Qt::Key_Right);
+    const QString next = grid->cursor();
+    check(!next.isEmpty() && next != onScreen && doc.browser().selection() == std::set<QString>{next}
+              && doc.filePath() == onScreen && !doc.isDecoding(),
+          QStringLiteral("the arrow keys move and select, and open nothing"));
+    press(Qt::Key_Return);
+    check(!window.gridShown() && waitUntil([&] { return doc.filePath() == next && !doc.isDecoding(); }, 60000),
+          QStringLiteral("Return opens it in the editor, the grid closed"));
+    check(waitUntil([&] { return doc.browser().gridThumbnails().count() == 0; }, 2000),
+          QStringLiteral("closing the grid lets its pictures go"));
+    window.setGridShown(true);
+    press(Qt::Key_Escape);
+    check(!window.gridShown() && doc.filePath() == next, QStringLiteral("Esc goes back to the editor as it was"));
+}
+
+// Check for Updates without the network (tests/app's updateCheck): GitHub's
+// answer for releases/latest read, this platform's installer its download;
+// versions compared number by number; a check due a week after the last;
+// Skip This Version passed over by the automatic check only; the dialog with
+// the notes; the Help menu's item and Settings' section.
+void updateChecks(MainWindow &window)
+{
+    using Phase = UpdateCheck::Phase;
+    std::printf("check for updates\n");
+    const QByteArray answer = R"({"tag_name": "v2.10.0", "name": "FLX Film Lab 2.10.0", "draft": false,
+        "html_url": "https://github.com/felixjablonka/flx-film-lab/releases/tag/v2.10.0",
+        "body": "Version 2.10 adds things.\r\n\r\n### New\r\n- **A thing** that works.\r\n",
+        "assets": [{"name": "FLX.Film.Lab.2.10.0.Setup.exe", "browser_download_url": "https://example.invalid/FLX.Film.Lab.2.10.0.Setup.exe"},
+                   {"name": "FLX.Film.Lab.dmg", "browser_download_url": "https://example.invalid/FLX.Film.Lab.dmg"}]})";
+    const std::optional<UpdateCheck::Release> release = UpdateCheck::parse(answer);
+#if defined(Q_OS_WIN)
+    const QString file = QStringLiteral("FLX.Film.Lab.2.10.0.Setup.exe");
+#else
+    const QString file = QStringLiteral("FLX.Film.Lab.dmg");
+#endif
+    check(release && release->version == QStringLiteral("2.10.0") && release->title == QStringLiteral("FLX Film Lab 2.10.0")
+              && release->download.fileName() == file && release->page.toString().endsWith(QStringLiteral("/v2.10.0")),
+          QStringLiteral("GitHub's latest release read: its version, title, page and this platform's download (%1)")
+              .arg(release ? release->download.fileName() : QStringLiteral("none")));
+    check(!UpdateCheck::parse(R"({"message": "Not Found"})"), QStringLiteral("an answer that is not a release is refused"));
+    check(UpdateCheck::isNewer(QStringLiteral("2.10.0"), QStringLiteral("2.9.1"))
+              && UpdateCheck::isNewer(QStringLiteral("v3.0.0"), QStringLiteral("2.99.99"))
+              && !UpdateCheck::isNewer(QStringLiteral("2.2.0"), QStringLiteral("2.2.0"))
+              && !UpdateCheck::isNewer(QStringLiteral("2.2"), QStringLiteral("2.2.0"))
+              && !UpdateCheck::isNewer(QStringLiteral("2.1.9"), QStringLiteral("2.2.0")),
+          QStringLiteral("versions compared number by number: 2.10.0 after 2.9.1, 2.2 the same as 2.2.0"));
+    const QDateTime now = QDateTime::currentDateTimeUtc();
+    const qint64 day = 24 * 60 * 60;
+    check(UpdateCheck::isDue(std::nullopt, now) && UpdateCheck::isDue(now.addSecs(-7 * day), now)
+              && UpdateCheck::isDue(now.addSecs(day), now) && !UpdateCheck::isDue(now.addSecs(-6 * day), now),
+          QStringLiteral("an automatic check is due a week after the last one, or never checked, not after six days"));
+    if (!release)
+        return;
+    const UpdateCheck::State newer{Phase::Newer, *release, QStringLiteral("2.2.0"), {}};
+    check(UpdateCheck::offer(*release, QStringLiteral("2.2.0"), {}, false) == newer
+              && UpdateCheck::offer(*release, QStringLiteral("2.2.0"), QStringLiteral("2.10.0"), false).phase == Phase::None
+              && UpdateCheck::offer(*release, QStringLiteral("2.2.0"), QStringLiteral("2.10.0"), true) == newer,
+          QStringLiteral("a newer version is offered; once skipped, only a check asked for offers it"));
+    check(UpdateCheck::offer(*release, QStringLiteral("2.10.0"), {}, false).phase == Phase::None
+              && UpdateCheck::offer(*release, QStringLiteral("2.10.0"), {}, true).phase == Phase::UpToDate,
+          QStringLiteral("the newest version says nothing by itself, and so when asked"));
+
+    UpdateCheck updates(QStringLiteral("2.2.0"));
+    UpdateDialog dialog(updates, &window);
+    updates.setState(newer);
+    QCoreApplication::processEvents();
+    check(dialog.isVisible() && dialog.notesText().contains(QStringLiteral("A thing that works"))
+              && dialog.notesText().contains(QStringLiteral("New")),
+          QStringLiteral("the dialog shows a newer version with its notes: %1").arg(dialog.notesText().simplified()));
+    updates.skip();
+    QCoreApplication::processEvents();
+    check(!dialog.isVisible() && appSettings().value(UpdateCheck::kSkippedKey).toString() == QStringLiteral("2.10.0")
+              && updates.automatic(),
+          QStringLiteral("Skip This Version keeps the version and closes; checking is on until Settings turns it off"));
+    appSettings().remove(UpdateCheck::kSkippedKey);
+    updates.setState({Phase::Failed, {}, {}, QStringLiteral("GitHub could not be reached")});
+    QCoreApplication::processEvents();
+    check(dialog.isVisible(), QStringLiteral("a failed check says so"));
+    updates.dismiss();
+
+    bool menu = false;
+    for (QAction *action : window.findChildren<QAction *>())
+        menu = menu || action->text() == QStringLiteral("Check for &Updates…");
+    SettingsDialog *settings = window.showSettings();
+    bool checkNow = false;
+    for (QPushButton *button : settings->findChildren<QPushButton *>())
+        checkNow = checkNow || button->text() == QStringLiteral("Check Now");
+    UpdateCheck::shared().setAutomatic(false);
+    settings->refresh();
+    const bool off = !UpdateCheck::shared().automatic() && !appSettings().value(UpdateCheck::kAutomaticKey).toBool();
+    appSettings().remove(UpdateCheck::kAutomaticKey);
+    settings->refresh();
+    settings->close();
+    check(menu && checkNow && off && UpdateCheck::shared().automatic(),
+          QStringLiteral("Check for Updates… in the Help menu, Check Now and the weekly switch in Settings"));
+}
+
 int runSelfTest(MainWindow &window, Document &document, MotionDocument &motion, const QString &pictures,
                 const QString &clips, const QString &scratch)
 {
@@ -1394,6 +1678,9 @@ int runSelfTest(MainWindow &window, Document &document, MotionDocument &motion, 
     filmSettingsChecks(window, document, motion, scratch);
     filmAndPaperChecks(window, document, motion, pictures, scratch);
     orderChecks(window, document, motion, pictures, clips, scratch);
+    duplicateChecks(document, motion, pictures, clips, scratch);
+    gridChecks(window, document, scratch);
+    updateChecks(window);
     std::printf(g_failures == 0 ? "\nall app checks pass\n" : "\n%d app check(s) failed\n", g_failures);
     return g_failures;
 }

@@ -1,6 +1,7 @@
 #include "ImageLibrary.h"
 
 #include "AppSettings.h"
+#include "Duplicates.h"
 
 #include <QCoreApplication>
 #include <QCryptographicHash>
@@ -12,6 +13,7 @@
 #include <QSaveFile>
 #include <QStandardPaths>
 
+#include <algorithm>
 #include <tuple>
 
 namespace {
@@ -99,7 +101,7 @@ void ImageLibrary::setSavesSidecars(bool on)
         return;
     for (const auto &[key, folder] : m_folders)
         for (const auto &[name, record] : folder.records)
-            writeSidecar(record, QDir(folder.path).filePath(name));
+            writeSidecar(record, duplicates::itemNamed(name, folder.path));
 }
 
 // MARK: - Records and their JSON, as the Mac writes them
@@ -117,7 +119,17 @@ QJsonObject ImageLibrary::recordToJson(const Record &record)
         o.insert("look", motionLookToJson(*record.look));
     if (!record.app.isEmpty())
         o.insert("app", record.app);
+    if (record.removed)
+        o.insert("removed", true);
     return o;
+}
+
+QString ImageLibrary::sidecarPath(const QString &item)
+{
+    if (!duplicates::isDuplicate(item))
+        return item + QStringLiteral(".flx");
+    const QString file = duplicates::file(item);
+    return QStringLiteral("%1.%2.flx").arg(file).arg(duplicates::number(item));
 }
 
 std::optional<ImageLibrary::Record> ImageLibrary::recordFromJson(const QJsonObject &o)
@@ -136,6 +148,7 @@ std::optional<ImageLibrary::Record> ImageLibrary::recordFromJson(const QJsonObje
     if (o.value("look").isObject())
         r.look = motionLookFromJson(o.value("look").toObject());
     r.app = o.value("app").toString();
+    r.removed = o.value("removed").toBool(false);
     return r;
 }
 
@@ -229,11 +242,13 @@ std::optional<ImageLibrary::Folder> ImageLibrary::relocated(const QString &key,
     if (!best)
         return std::nullopt;
     Folder found{key, {}, {}};
-    for (const QString &name : best->second) {
-        if (const auto it = best->first.records.find(name); it != best->first.records.end())
-            found.records[name] = it->second;
+    const std::set<QString> matched(best->second.begin(), best->second.end());
+    for (const QString &name : best->second)
         found.sizes[name] = best->first.sizes[name];
-    }
+    // the matching files' records, and their duplicates'
+    for (const auto &[name, record] : best->first.records)
+        if (matched.count(duplicates::file(name)))
+            found.records[name] = record;
     m_unsaved.insert(key);
     return found;
 }
@@ -251,35 +266,54 @@ std::map<QString, ImageLibrary::Record> ImageLibrary::load(const QString &folder
         entry = std::move(*moved);
     else
         entry = Folder{key, {}, {}};
-    for (const auto &[path, size] : files) {
-        const QString name = QFileInfo(path).fileName();
-        if (const auto it = entry.sizes.find(name); it == entry.sizes.end() || it->second != size) {
-            entry.sizes[name] = size;
-            m_unsaved.insert(key);
-        }
-        const auto sidecar = readSidecar(sidecarPath(path));
+    // a sidecar's record, where it is newer than the one kept
+    auto take = [&](const std::optional<Record> &sidecar, const QString &name) {
         if (!sidecar)
-            continue;
+            return;
         const auto kept = entry.records.find(name);
         if (kept == entry.records.end() || sidecar->modified > kept->second.modified) {
             entry.records[name] = *sidecar;
             m_unsaved.insert(key);
         }
+    };
+    std::map<QString, QString> byName;          // the files listed, by name
+    for (const auto &[path, size] : files) {
+        const QString name = QFileInfo(path).fileName();
+        byName[name] = path;
+        if (const auto it = entry.sizes.find(name); it == entry.sizes.end() || it->second != size) {
+            entry.sizes[name] = size;
+            m_unsaved.insert(key);
+        }
+        take(readSidecar(sidecarPath(path)), name);
+    }
+    // the duplicates' sidecars, DSC_0871.NEF.2.flx, of the files listed
+    const QDir dir(folder);
+    for (const QString &sidecar : dir.entryList({QStringLiteral("*.flx")}, QDir::Files | QDir::Hidden)) {
+        const QString stem = sidecar.chopped(4);
+        const qsizetype dot = stem.lastIndexOf(QLatin1Char('.'));
+        bool ok = false;
+        const int n = dot < 0 ? 0 : stem.mid(dot + 1).toInt(&ok);
+        if (!ok || n < 2 || !byName.count(stem.left(dot)))
+            continue;
+        take(readSidecar(dir.filePath(sidecar)), stem.left(dot) + QLatin1Char('#') + QString::number(n));
     }
     std::map<QString, Record> out;
-    for (const auto &[path, size] : files)
-        if (const auto it = entry.records.find(QFileInfo(path).fileName()); it != entry.records.end())
-            out[path] = it->second;
+    for (const auto &[name, record] : entry.records) {
+        const auto file = byName.find(duplicates::file(name));
+        if (file == byName.end())
+            continue;
+        const int n = duplicates::number(name);
+        out[n ? duplicates::of(file->second, n) : file->second] = record;
+    }
     m_folders[key] = std::move(entry);
     if (m_unsaved.count(key))
         scheduleSave();
     return out;
 }
 
-std::optional<ImageLibrary::Record> ImageLibrary::record(const QString &file)
+std::optional<ImageLibrary::Record> ImageLibrary::record(const QString &item)
 {
-    const QFileInfo info(file);
-    const QString key = folderKey(info.absolutePath());
+    const QString key = folderKey(duplicates::folder(item));
     auto it = m_folders.find(key);
     if (it == m_folders.end()) {
         auto read = readFolderFile(key);
@@ -287,15 +321,31 @@ std::optional<ImageLibrary::Record> ImageLibrary::record(const QString &file)
             return std::nullopt;
         it = m_folders.emplace(key, std::move(*read)).first;
     }
-    const auto r = it->second.records.find(info.fileName());
+    const auto r = it->second.records.find(duplicates::recordName(item));
     return r == it->second.records.end() ? std::nullopt : std::optional(r->second);
+}
+
+int ImageLibrary::nextDuplicateNumber(const QString &file)
+{
+    const QString key = folderKey(duplicates::folder(file));
+    auto it = m_folders.find(key);
+    if (it == m_folders.end()) {
+        auto read = readFolderFile(key);
+        it = m_folders.emplace(key, read ? std::move(*read) : Folder{key, {}, {}}).first;
+    }
+    const QString prefix = QFileInfo(duplicates::file(file)).fileName() + QLatin1Char('#');
+    int highest = 1;
+    for (const auto &[name, record] : it->second.records)
+        if (name.startsWith(prefix))
+            highest = std::max(highest, name.mid(prefix.size()).toInt());
+    return highest + 1;
 }
 
 // MARK: - Writing
 
-void ImageLibrary::update(const QString &file, const std::function<void(Record &)> &change)
+void ImageLibrary::update(const QString &item, const std::function<void(Record &)> &change)
 {
-    const QFileInfo info(file);
+    const QFileInfo info(duplicates::file(item));
     const QString key = folderKey(info.absolutePath());
     auto it = m_folders.find(key);
     if (it == m_folders.end()) {
@@ -303,22 +353,23 @@ void ImageLibrary::update(const QString &file, const std::function<void(Record &
         it = m_folders.emplace(key, read ? std::move(*read) : Folder{key, {}, {}}).first;
     }
     Folder &entry = it->second;
-    const QString name = info.fileName();
+    const QString name = duplicates::recordName(item);
     const auto kept = entry.records.find(name);
     const bool isNew = kept == entry.records.end();
     Record record = isNew ? Record{nowToTheSecond(), {}, {}, {}, {}} : kept->second;
     const Record before = record;
     change(record);
-    if (!isNew && record.flag == before.flag && record.edits == before.edits && record.look == before.look)
+    if (!isNew && record.flag == before.flag && record.edits == before.edits && record.look == before.look
+        && record.removed == before.removed)
         return;
     record.modified = nowToTheSecond();
     record.app = software();
     entry.records[name] = record;
-    if (!entry.sizes.count(name))
-        entry.sizes[name] = info.size();
+    if (!entry.sizes.count(info.fileName()))
+        entry.sizes[info.fileName()] = info.size();
     m_unsaved.insert(key);
     if (savesSidecars())
-        writeSidecar(record, file);
+        writeSidecar(record, item);
     scheduleSave();
 }
 
@@ -359,11 +410,11 @@ void ImageLibrary::finishWriting()
     write([] {}, true);
 }
 
-void ImageLibrary::writeSidecar(const Record &record, const QString &file)
+void ImageLibrary::writeSidecar(const Record &record, const QString &item)
 {
     // a folder that cannot be written, a card or a share read-only, keeps
     // the record in the library alone
-    write([path = sidecarPath(file), data = QJsonDocument(recordToJson(record)).toJson(QJsonDocument::Indented)] {
+    write([path = sidecarPath(item), data = QJsonDocument(recordToJson(record)).toJson(QJsonDocument::Indented)] {
         writeFile(path, data);
     });
 }

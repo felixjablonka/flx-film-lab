@@ -32,6 +32,9 @@ final class ImageLibrary {
         var look: MotionLook?
         /// What wrote it: "FLX Film Lab 1.6.0".
         var app: String?
+        /// A duplicate deleted (Duplicates.swift): its record stays, so a
+        /// sidecar or library record written before cannot bring it back.
+        var removed: Bool?
     }
 
     /// One folder's records, by file name, and its files' sizes, by which the
@@ -78,47 +81,83 @@ final class ImageLibrary {
             guard newValue else { return }
             for folder in folders.values {
                 for (name, record) in folder.records {
-                    writeSidecar(record, for: URL(fileURLWithPath: folder.path).appendingPathComponent(name))
+                    writeSidecar(record, for: Duplicates.item(named: name, in: URL(fileURLWithPath: folder.path)))
                 }
             }
         }
     }
 
-    nonisolated static func sidecar(for url: URL) -> URL { url.appendingPathExtension(sidecarExtension) }
+    /// The file beside an item that holds its record: DSC_0871.NEF.flx, and
+    /// for its duplicate 2 DSC_0871.NEF.2.flx, which older versions of the app
+    /// do not read, and so never write over.
+    nonisolated static func sidecar(for url: URL) -> URL {
+        guard url.isDuplicate else { return url.appendingPathExtension(sidecarExtension) }
+        return url.itemFolder.appendingPathComponent("\(url.lastPathComponent).\(url.duplicateNumber).\(sidecarExtension)")
+    }
 
     // MARK: Reading
 
-    /// The records of `folder`'s files, `files` with their sizes, taking in
-    /// the sidecars beside them where they are newer.
+    /// The records of `folder`'s files, `files` with their sizes, and of their
+    /// duplicates, deleted ones too (`Record.removed`), taking in the sidecars
+    /// beside them where they are newer.
     func load(_ folder: URL, files: [(url: URL, size: Int64)]) -> [URL: Record] {
         let path = Self.path(folder)
         var entry = folders[path] ?? readFolderFile(path) ?? relocated(path, files: files) ?? Folder(path: path)
+        var byName: [String: URL] = [:]
         for file in files {
             let name = file.url.lastPathComponent
+            byName[name] = file.url
             if entry.sizes[name] != file.size {
                 entry.sizes[name] = file.size
                 unsaved.insert(path)
             }
-            guard let sidecar = Self.readSidecar(Self.sidecar(for: file.url)) else { continue }
-            if sidecar.modified > (entry.records[name]?.modified ?? .distantPast) {
-                entry.records[name] = sidecar
-                unsaved.insert(path)
-            }
+            take(Self.readSidecar(Self.sidecar(for: file.url)), as: name, into: &entry, path: path)
+        }
+        // the duplicates' sidecars, DSC_0871.NEF.2.flx, of the files listed
+        let beside = (try? FileManager.default.contentsOfDirectory(atPath: folder.path)) ?? []
+        for sidecar in beside {
+            guard let found = Duplicates.sidecarDuplicate(sidecar, sidecarExtension: Self.sidecarExtension),
+                  byName[found.file] != nil else { continue }
+            let record = Self.readSidecar(folder.appendingPathComponent(sidecar))
+            take(record, as: "\(found.file)#\(found.number)", into: &entry, path: path)
         }
         folders[path] = entry
         if unsaved.contains(path) { scheduleSave() }
         var out: [URL: Record] = [:]
-        for file in files {
-            if let record = entry.records[file.url.lastPathComponent] { out[file.url] = record }
+        for (name, record) in entry.records {
+            let item = Duplicates.item(named: name, in: folder)
+            guard let file = byName[item.lastPathComponent] else { continue }
+            out[item.isDuplicate ? file.duplicate(item.duplicateNumber) : file] = record
         }
         return out
     }
 
-    /// The record of one image, from its folder as read.
-    func record(for url: URL) -> Record? {
-        let path = Self.path(url.deletingLastPathComponent())
+    /// A sidecar's record, where it is newer than the one kept.
+    private func take(_ sidecar: Record?, as name: String, into entry: inout Folder, path: String) {
+        guard let sidecar, sidecar.modified > (entry.records[name]?.modified ?? .distantPast) else { return }
+        entry.records[name] = sidecar
+        unsaved.insert(path)
+    }
+
+    /// The number the next duplicate of `file` takes: one past every number
+    /// its duplicates have had, deleted ones too, so a name is never used twice.
+    func nextDuplicateNumber(of file: URL) -> Int {
+        let path = Self.path(file.itemFolder)
         if folders[path] == nil, let read = readFolderFile(path) { folders[path] = read }
-        return folders[path]?.records[url.lastPathComponent]
+        let prefix = file.itemFile.lastPathComponent + "#"
+        var highest = 1
+        let records = folders[path]?.records ?? [:]
+        for name in records.keys where name.hasPrefix(prefix) {
+            highest = max(highest, Int(name.dropFirst(prefix.count)) ?? 1)
+        }
+        return highest + 1
+    }
+
+    /// The record of one image, or one duplicate, from its folder as read.
+    func record(for url: URL) -> Record? {
+        let path = Self.path(url.itemFolder)
+        if folders[path] == nil, let read = readFolderFile(path) { folders[path] = read }
+        return folders[path]?.records[url.recordName]
     }
 
     // MARK: Writing
@@ -126,19 +165,20 @@ final class ImageLibrary {
     /// Change one image's record. It is written to the library once changes
     /// settle, and to its sidecar at once when sidecars are on.
     func update(_ url: URL, _ change: (inout Record) -> Void) {
-        let path = Self.path(url.deletingLastPathComponent())
+        let path = Self.path(url.itemFolder)
         var entry = folders[path] ?? readFolderFile(path) ?? Folder(path: path)
-        let name = url.lastPathComponent
+        let name = url.recordName
         var record = entry.records[name] ?? Record(modified: Date())
         let before = record
         change(&record)
         guard record.flag != before.flag || record.edits != before.edits || record.look != before.look
-                || entry.records[name] == nil else { return }
+                || record.removed != before.removed || entry.records[name] == nil else { return }
         record.modified = Date()
         record.app = Exporter.Provenance.software
         entry.records[name] = record
-        if entry.sizes[name] == nil {
-            entry.sizes[name] = (try? url.resourceValues(forKeys: [.fileSizeKey]).fileSize).map(Int64.init) ?? 0
+        let file = url.itemFile.lastPathComponent
+        if entry.sizes[file] == nil {
+            entry.sizes[file] = (try? url.itemFile.resourceValues(forKeys: [.fileSizeKey]).fileSize).map(Int64.init) ?? 0
         }
         folders[path] = entry
         unsaved.insert(path)
@@ -248,9 +288,14 @@ final class ImageLibrary {
         }
         guard let best else { return nil }
         var found = Folder(path: path)
+        let matched = Set(best.matches)
         for name in best.matches {
-            found.records[name] = best.folder.records[name]
             found.sizes[name] = best.folder.sizes[name]
+        }
+        // the matching files' records, and their duplicates'
+        for (name, record) in best.folder.records {
+            let file = name.lastIndex(of: "#").map { String(name[..<$0]) } ?? name
+            if matched.contains(file) { found.records[name] = record }
         }
         unsaved.insert(path)
         return found

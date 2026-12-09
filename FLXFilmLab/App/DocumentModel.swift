@@ -77,8 +77,9 @@ final class DocumentModel: ObservableObject {
     var isRendering: Bool { preview.isRendering }
     @Published private(set) var status: String = "Open a RAW file to begin"
     @Published private(set) var errorMessage: String?
-    /// The image on screen, the one being edited. It changes only once a newly
-    /// opened file has decoded.
+    /// The image on screen, the one being edited: a file, or a duplicate of one
+    /// (Duplicates.swift; its file is `fileURL.itemFile`). It changes only
+    /// once a newly opened file has decoded.
     @Published private(set) var fileURL: URL?
     /// A file that has been opened but not yet decoded.
     @Published private(set) var pendingURL: URL? {
@@ -128,6 +129,9 @@ final class DocumentModel: ObservableObject {
     /// sets the export's long edge. The toolbar is the window's (RootView's),
     /// the same for both halves, not ContentView's.
     @Published var showsOpenPanel = false
+    /// The folder as a grid filling the window, to cull it (FolderGrid,
+    /// View > Grid): the editor's place while it shows.
+    @Published var showsGrid = false
     @Published var showsExportPanel = false
     @Published var showsPresetNaming = false
     @Published var showsLongEdgeSheet = false
@@ -174,7 +178,7 @@ final class DocumentModel: ObservableObject {
             self.busyTask = nil
             guard self.pendingURL != nil || self.isDecoding else { return }
             self.isBusy = true
-            if let pending = self.pendingURL { self.status = "Opening \(pending.lastPathComponent)…" }
+            if let pending = self.pendingURL { self.status = "Opening \(pending.itemName)…" }
         }
     }
 
@@ -398,7 +402,8 @@ final class DocumentModel: ObservableObject {
     private func decodeKey(for url: URL) -> DecodeKey {
         let edits = edits(for: url)
         let film = try? PackLibrary.shared.pack(edits.recipe.filmStock)
-        return DecodeKey(url: url, whiteBalance: edits.whiteBalance,
+        // a duplicate decodes as its file does, sharing the decode
+        return DecodeKey(url: url.itemFile, whiteBalance: edits.whiteBalance,
                          referenceIlluminant: film?.referenceIlluminant ?? "D55",
                          temperature: edits.customTemperature, tint: edits.customTint,
                          maxDimension: proxyMaxDimension)
@@ -419,6 +424,11 @@ final class DocumentModel: ObservableObject {
                 sourceGeneration += 1
                 requested = nil
                 isDecoding = false
+            }
+            // A duplicate of the picture on screen, or the file of the
+            // duplicate on screen, decodes as it does: no decode, a switch.
+            if target != fileURL, let loaded, let picture = decoded[key] {
+                adopt(picture, key: key, sourceID: loaded.sourceID)
             }
             return
         }
@@ -475,12 +485,12 @@ final class DocumentModel: ObservableObject {
         case .failure(let error):
             requested = nil
             isDecoding = false
-            if key.url == pendingURL {
+            if let pending = pendingURL, key.url == pending.itemFile {
                 // A new file that will not open changes nothing: the image on
                 // screen stays, with its edits.
                 pendingURL = nil
                 browser.current = fileURL
-                errorMessage = "Could not open \(key.url.lastPathComponent): \(error.localizedDescription)"
+                errorMessage = "Could not open \(pending.itemName): \(error.localizedDescription)"
                 status = statusLine
             } else {
                 errorMessage = error.localizedDescription
@@ -500,14 +510,17 @@ final class DocumentModel: ObservableObject {
             requested = nil
             isDecoding = false
         }
-        if key.url != fileURL {
+        // What this decode is for: the picture opening, if it is of this file,
+        // a duplicate perhaps; else the one on screen, decoded again.
+        let item = pendingURL.flatMap { $0.itemFile == key.url ? $0 : nil } ?? fileURL ?? key.url
+        if item != fileURL {
             // Switching images: put the outgoing one's edits and undo history
             // away and bring the incoming one's out, all at once.
             if let outgoing = fileURL {
                 recordCurrent()
                 keepPrint(of: outgoing)
             }
-            let steps = history.swap(for: historyByImage.removeValue(forKey: key.url) ?? .init())
+            let steps = history.swap(for: historyByImage.removeValue(forKey: item) ?? .init())
             if let outgoing = fileURL {
                 editsByImage[outgoing] = currentEdits
                 historyByImage[outgoing] = steps
@@ -518,8 +531,8 @@ final class DocumentModel: ObservableObject {
                     visited.removeFirst(visited.count - Self.historiesKept)
                 }
             }
-            let incoming = edits(for: key.url)
-            if openedWith[key.url] == nil { openedWith[key.url] = incoming }
+            let incoming = edits(for: item)
+            if openedWith[item] == nil { openedWith[item] = incoming }
             history.unrecorded {
                 applyingEdits = true
                 recipe = incoming.recipe
@@ -529,9 +542,9 @@ final class DocumentModel: ObservableObject {
                 isCropping = false
                 applyingEdits = false
             }
-            fileURL = key.url
-            browser.current = key.url
-            if pendingURL == key.url { pendingURL = nil }
+            fileURL = item
+            browser.current = item
+            if pendingURL == item { pendingURL = nil }
             firstFrameDue = true
             lastFrameAt = nil
             // The previous image's readings stay on the sliders until this
@@ -593,7 +606,7 @@ final class DocumentModel: ObservableObject {
     var canPasteSettings: Bool { copiedSettings != nil && canCopySettings }
 
     func copySettings() {
-        guard canCopySettings, let name = fileURL?.lastPathComponent else { return }
+        guard canCopySettings, let name = fileURL?.itemName else { return }
         copiedSettings = CopiedSettings(edits: currentEdits, source: name)
     }
 
@@ -827,7 +840,7 @@ final class DocumentModel: ObservableObject {
 
     /// The sidebar lists the folder of the picture opened, with it selected.
     private func showFolder(of url: URL) {
-        let folder = url.deletingLastPathComponent()
+        let folder = url.itemFolder
         if browser.folder?.standardizedFileURL != folder.standardizedFileURL { list(folder) }
         if !browser.selection.contains(url) { browser.selection = [url] }
     }
@@ -978,7 +991,7 @@ final class DocumentModel: ObservableObject {
         originalDecode?.cancel()
         originalDecode = Task { [weak self] in
             let frame = await Task.detached(priority: .userInitiated) {
-                RawLoader.original(url: url, longEdge: longEdge)
+                RawLoader.original(url: url.itemFile, longEdge: longEdge)
             }.value
             guard let self, !Task.isCancelled, self.showOriginal, self.fileURL == url, let frame else { return }
             self.originalFrame = (url, longEdge, frame)
@@ -1068,7 +1081,7 @@ final class DocumentModel: ObservableObject {
             let edits = edits(for: url)
             let film = (try? PackLibrary.shared.pack(edits.recipe.filmStock))?.name
                 .replacingOccurrences(of: " ", with: "") ?? "film"
-            let stem = url.deletingPathExtension().lastPathComponent + "_" + film
+            let stem = url.exportStem + "_" + film
             var name = stem + "." + format.fileExtension
             var n = 2
             while taken.contains(name.lowercased())
@@ -1082,19 +1095,19 @@ final class DocumentModel: ObservableObject {
         let cancel = BatchCancel()
         batchCancel = cancel
         let proxy = proxyMaxDimension
-        browser.batch = .init(done: 0, total: jobs.count, current: jobs[0].url.lastPathComponent, folder: folder)
+        browser.batch = .init(done: 0, total: jobs.count, current: jobs[0].url.itemName, folder: folder)
         Task { [weak self] in
             var failures: [String] = []
             for (i, job) in jobs.enumerated() {
                 if cancel.isCancelled { break }
                 self?.browser.batch?.done = i
-                self?.browser.batch?.current = job.url.lastPathComponent
+                self?.browser.batch?.current = job.url.itemName
                 let result = await Task.detached(priority: .utility) {
-                    Result { try DocumentModel.printSelected(job.url, edits: job.edits, previewSize: proxy,
+                    Result { try DocumentModel.printSelected(job.url.itemFile, edits: job.edits, previewSize: proxy,
                                                              to: job.target, format: format, longEdge: longEdge) }
                 }.value
                 if case .failure(let error) = result {
-                    failures.append("\(job.url.lastPathComponent): \(error.localizedDescription)")
+                    failures.append("\(job.url.itemName): \(error.localizedDescription)")
                 }
             }
             self?.finishBatch(failures: failures, total: jobs.count, cancelled: cancel.isCancelled, folder: folder)
@@ -1102,6 +1115,66 @@ final class DocumentModel: ObservableObject {
     }
 
     func cancelBatch() { batchCancel?.cancel() }
+
+    // MARK: - Duplicates
+
+    /// Whether there is a picture to duplicate.
+    var canDuplicate: Bool { fileURL != nil && pendingURL == nil }
+
+    /// Duplicate `urls`, or the picture on screen: for each, a new entry of the
+    /// same file right after it and its other duplicates, the next number
+    /// naming it, with its settings and its flag as they are now. The picture
+    /// on screen's duplicate opens, to be taken another way from there.
+    func duplicate(_ urls: [URL]? = nil) {
+        let targets = urls ?? fileURL.map { [$0] } ?? []
+        guard !targets.isEmpty else { return }
+        recordCurrent()
+        var opening: URL?
+        for url in targets {
+            let copy = url.duplicate(library.nextDuplicateNumber(of: url.itemFile))
+            let edits = url == fileURL ? currentEdits : editsByImage[url] ?? library.record(for: url)?.edits
+            let flag = browser.flags[url]
+            library.update(copy) { record in
+                record.edits = edits
+                record.flag = flag
+                record.removed = nil
+            }
+            browser.add(duplicate: copy, flag: flag, edited: edits != nil)
+            if url == fileURL { opening = copy }
+        }
+        if let opening {
+            browser.selection = [opening]
+            open(url: opening)
+        }
+    }
+
+    /// Delete duplicates, never a file: their settings, flags and histories
+    /// go, kept in the library as deleted so no sidecar brings them back. A
+    /// duplicate on screen gives way to its file.
+    func deleteDuplicates(_ urls: [URL]) {
+        let doomed = Set(urls.filter(\.isDuplicate))
+        guard !doomed.isEmpty else { return }
+        if let current = fileURL, doomed.contains(current) {
+            // its settings stay in the library until it is deleted below
+            recordTask?.cancel()
+            recordTask = nil
+            browser.selection = [current.itemFile]
+            open(url: current.itemFile)
+        }
+        if let pending = pendingURL, doomed.contains(pending) { open(url: pending.itemFile) }
+        for url in doomed {
+            library.update(url) { record in
+                record.removed = true
+                record.edits = nil
+                record.flag = nil
+            }
+            editsByImage[url] = nil
+            historyByImage[url] = nil
+            openedWith[url] = nil
+            visited.removeAll { $0 == url }
+        }
+        browser.remove(duplicates: doomed)
+    }
 
     private func finishBatch(failures: [String], total: Int, cancelled: Bool, folder: URL) {
         let done = browser.batch?.done ?? 0

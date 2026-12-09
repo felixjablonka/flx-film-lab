@@ -1,4 +1,6 @@
 #include "Document.h"
+
+#include "Duplicates.h"
 #include "EditNames.h"
 #include "Exif.h"
 #include "AppSettings.h"
@@ -156,7 +158,7 @@ Document::Document(const AppData &data, ImageLibrary &library, QObject *parent)
             return;
         m_isBusy = true;
         if (!m_pending.isEmpty())
-            m_status = QStringLiteral("Opening %1…").arg(QFileInfo(m_pending).fileName());
+            m_status = QStringLiteral("Opening %1…").arg(duplicates::name(m_pending));
         emit changed();
     });
     m_renderSlowTimer.setSingleShot(true);
@@ -332,7 +334,8 @@ DecodeKey Document::decodeKey(const QString &path)
     const Look e = edits(path);
     const ProfilePack *film = tryPack(*m_packs, e.recipe.filmStock);
     DecodeKey key;
-    key.path = path;
+    // a duplicate decodes as its file does, sharing the decode
+    key.path = duplicates::file(path);
     key.whiteBalance = decodeName(e.whiteBalance);
     key.reference = film && !film->referenceIlluminant.empty() ? film->referenceIlluminant : "D55";
     key.temperature = e.customTemperature;
@@ -358,6 +361,13 @@ void Document::syncSource()
             ++m_generation;
             m_requested.reset();
             m_isDecoding = false;
+        }
+        // A duplicate of the picture on screen, or the file of the duplicate
+        // on screen, decodes as it does: no decode, a switch.
+        if (target != m_file) {
+            const Loaded &l = *m_loaded;
+            adopt(RenderEngine::Source{l.sourceID, l.width, l.height, l.camera, l.focalLength, l.shutter, l.iso},
+                  key);
         }
         return;
     }
@@ -416,11 +426,11 @@ void Document::finishDecode(std::shared_ptr<const DecodedPicture> picture, const
     if (!picture) {
         m_requested.reset();
         m_isDecoding = false;
-        if (key.path == m_pending) {
+        if (!m_pending.isEmpty() && key.path == duplicates::file(m_pending)) {
             // a new file that won't open changes nothing
+            m_error = QStringLiteral("Could not open %1: %2").arg(duplicates::name(m_pending), error);
             m_pending.clear();
             m_browser.setCurrent(m_file);
-            m_error = QStringLiteral("Could not open %1: %2").arg(QFileInfo(key.path).fileName(), error);
             m_status = statusLine();
         } else {
             m_error = error;
@@ -463,7 +473,11 @@ void Document::adopt(const RenderEngine::Source &source, const DecodeKey &key)
         m_requested.reset();
         m_isDecoding = false;
     }
-    if (key.path != m_file) {
+    // What this decode is for: the picture opening, if it is of this file, a
+    // duplicate perhaps; else the one on screen, decoded again.
+    const QString item = !m_pending.isEmpty() && duplicates::file(m_pending) == key.path ? m_pending
+                         : !m_file.isEmpty() ? m_file : key.path;
+    if (item != m_file) {
         // switching images: the outgoing one's edits put away, the incoming
         // one's brought out, all at once
         if (!m_file.isEmpty()) {
@@ -471,7 +485,7 @@ void Document::adopt(const RenderEngine::Source &source, const DecodeKey &key)
             keepPrint(m_file);
         }
         EditHistory<Look>::Stacks steps;
-        if (const auto it = m_historyByImage.find(key.path); it != m_historyByImage.end()) {
+        if (const auto it = m_historyByImage.find(item); it != m_historyByImage.end()) {
             steps = std::move(it->second);
             m_historyByImage.erase(it);
         }
@@ -488,17 +502,17 @@ void Document::adopt(const RenderEngine::Source &source, const DecodeKey &key)
                 m_visited.erase(m_visited.begin(), old);
             }
         }
-        const Look incoming = edits(key.path);
-        if (!m_openedWith.count(key.path))
-            m_openedWith[key.path] = incoming;
+        const Look incoming = edits(item);
+        if (!m_openedWith.count(item))
+            m_openedWith[item] = incoming;
         m_applyingEdits = true;
         m_edits = incoming;
         m_isCropping = m_isLevelling = false;
         m_shapeBeforeCropping.reset();
         m_applyingEdits = false;
-        m_file = key.path;
-        m_browser.setCurrent(key.path);
-        if (m_pending == key.path)
+        m_file = item;
+        m_browser.setCurrent(item);
+        if (m_pending == item)
             m_pending.clear();
         m_firstFrameDue = true;
         m_sinceFrame.invalidate();
@@ -561,7 +575,7 @@ void Document::copySettings()
 {
     if (!canCopySettings())
         return;
-    m_copied.emplace(m_edits, QFileInfo(m_file).fileName());
+    m_copied.emplace(m_edits, duplicates::name(m_file));
     m_browser.setHasCopiedSettings(true);
     emit changed();
 }
@@ -1704,7 +1718,7 @@ void Document::exportSelected(const QString &folder, ExportFormat format, int lo
         const ProfilePack *film = tryPack(*m_packs, e.recipe.filmStock);
         QString filmName = film ? QString::fromStdString(film->name) : QStringLiteral("film");
         filmName.remove(QLatin1Char(' '));
-        const QString stem = QFileInfo(path).completeBaseName() + QLatin1Char('_') + filmName;
+        const QString stem = duplicates::exportStem(path) + QLatin1Char('_') + filmName;
         QString name = stem + QLatin1Char('.') + extension;
         for (int n = 2; taken.count(name.toLower()) || QFileInfo::exists(QDir(folder).filePath(name)); ++n)
             name = QStringLiteral("%1-%2.%3").arg(stem).arg(n).arg(extension);
@@ -1713,7 +1727,7 @@ void Document::exportSelected(const QString &folder, ExportFormat format, int lo
     }
     auto cancel = std::make_shared<std::atomic<bool>>(false);
     m_batchCancel = cancel;
-    m_browser.setBatch(FolderBrowser::Batch{0, int(jobs.size()), QFileInfo(jobs.front().path).fileName(), folder});
+    m_browser.setBatch(FolderBrowser::Batch{0, int(jobs.size()), duplicates::name(jobs.front().path), folder});
     QPointer<Document> self(this);
     const AppData data = m_data;
     const ExportComment comment = exportComment();
@@ -1725,7 +1739,7 @@ void Document::exportSelected(const QString &folder, ExportFormat format, int lo
         for (const Job &job : jobs) {
             if (*cancel)
                 break;
-            QMetaObject::invokeMethod(qApp, [self, done, name = QFileInfo(job.path).fileName()] {
+            QMetaObject::invokeMethod(qApp, [self, done, name = duplicates::name(job.path)] {
                 if (self && self->m_browser.batch()) {
                     FolderBrowser::Batch b = *self->m_browser.batch();
                     b.done = done;
@@ -1734,10 +1748,10 @@ void Document::exportSelected(const QString &folder, ExportFormat format, int lo
                 }
             });
             try {
-                engine.setPicture(engine.decode(job.proxy), job.path);
+                engine.setPicture(engine.decode(job.proxy), duplicates::file(job.path));
                 engine.exportTo(job.edits.recipe, job.proxy, job.target, format, longEdge, comment);
             } catch (const std::exception &e) {
-                failures << QStringLiteral("%1: %2").arg(QFileInfo(job.path).fileName(), QString::fromUtf8(e.what()));
+                failures << QStringLiteral("%1: %2").arg(duplicates::name(job.path), QString::fromUtf8(e.what()));
             }
             ++done;
         }
@@ -1790,4 +1804,72 @@ void Document::prepareToQuit()
     if (m_batchCancel)
         *m_batchCancel = true;
     m_library.save(true);
+}
+
+// MARK: - Duplicates
+
+void Document::duplicate(std::vector<QString> paths)
+{
+    if (paths.empty() && !m_file.isEmpty())
+        paths = {m_file};
+    if (paths.empty())
+        return;
+    recordCurrent();
+    QString opening;
+    for (const QString &path : paths) {
+        const QString copy = duplicates::of(path, m_library.nextDuplicateNumber(duplicates::file(path)));
+        std::optional<Look> edits;
+        if (path == m_file)
+            edits = m_edits;
+        else if (const auto it = m_editsByImage.find(path); it != m_editsByImage.end())
+            edits = it->second;
+        else if (const auto kept = m_library.record(path); kept && kept->edits)
+            edits = kept->edits;
+        const std::optional<ImageLibrary::Flag> flag = m_browser.flag(path);
+        m_library.update(copy, [&](ImageLibrary::Record &r) {
+            r.edits = edits;
+            r.flag = flag;
+            r.removed = false;
+        });
+        m_browser.addDuplicate(copy, flag, edits.has_value());
+        if (path == m_file)
+            opening = copy;
+    }
+    if (!opening.isEmpty()) {
+        m_browser.setSelection({opening});
+        open(opening);
+    }
+    emit changed();
+}
+
+void Document::deleteDuplicates(const std::vector<QString> &paths)
+{
+    std::set<QString> doomed;
+    for (const QString &path : paths)
+        if (duplicates::isDuplicate(path))
+            doomed.insert(path);
+    if (doomed.empty())
+        return;
+    if (!m_file.isEmpty() && doomed.count(m_file)) {
+        // its settings stay in the library until it is deleted below
+        m_recordTimer.stop();
+        const QString file = duplicates::file(m_file);
+        m_browser.setSelection({file});
+        open(file);
+    }
+    if (!m_pending.isEmpty() && doomed.count(m_pending))
+        open(duplicates::file(m_pending));
+    for (const QString &item : doomed) {
+        m_library.update(item, [](ImageLibrary::Record &r) {
+            r.removed = true;
+            r.edits.reset();
+            r.flag.reset();
+        });
+        m_editsByImage.erase(item);
+        m_historyByImage.erase(item);
+        m_openedWith.erase(item);
+        std::erase(m_visited, item);
+    }
+    m_browser.removeDuplicates(doomed);
+    emit changed();
 }

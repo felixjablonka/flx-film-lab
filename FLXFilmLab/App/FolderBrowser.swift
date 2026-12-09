@@ -83,11 +83,13 @@ final class FolderBrowser: ObservableObject {
         }
     }
 
+    /// A picture or clip of the folder: a file, or a duplicate of one
+    /// (Duplicates.swift), "DSC_0871.NEF 2", listed right after it.
     struct Item: Identifiable, Hashable {
         let url: URL
         let size: Int64
         var id: URL { url }
-        var name: String { url.lastPathComponent }
+        var name: String { url.itemName }
     }
 
     /// Which pictures the sidebar lists.
@@ -113,6 +115,16 @@ final class FolderBrowser: ObservableObject {
     /// The batch export under way, if one is.
     @Published var batch: BatchProgress?
     let thumbnails: ThumbnailStore
+    /// The grid's larger pictures (FolderGrid), 768 px on the long side, sharp
+    /// in its widest cells on a Retina screen, some 1.5 MB each: made when the
+    /// grid first shows, at most 200 kept, let go when it closes.
+    private(set) lazy var gridThumbnails: ThumbnailStore = {
+        let store = ThumbnailStore(kind: kind, side: Self.gridSide)
+        store.limit = 200
+        return store
+    }()
+    nonisolated static let gridSide = 768
+    private var gridMade = false
     /// Where the flags and settings are kept, and the Save Settings Beside
     /// Images preference.
     weak var library: ImageLibrary? {
@@ -150,6 +162,22 @@ final class FolderBrowser: ObservableObject {
         }
     }
 
+    /// A cell of the grid has come into view: its picture at the grid's size,
+    /// the sidebar's meanwhile, so an edited picture shows its print at once.
+    func requestGridThumbnail(_ url: URL) {
+        gridMade = true
+        let interim = thumbnails.images[url]
+        switch kind {
+        case .pictures: gridThumbnails.request(url, edits: ownEdits(url), interim: interim)
+        case .clips: gridThumbnails.requestClip(url, grade: ownGrade(url), interim: interim)
+        }
+    }
+
+    /// The grid has closed: its pictures go, and nothing more is read for it.
+    func closeGrid() {
+        if gridMade { gridThumbnails.forgetAll() }
+    }
+
     /// The pictures the sidebar lists, in its order.
     var shown: [Item] {
         switch filter {
@@ -176,15 +204,30 @@ final class FolderBrowser: ObservableObject {
         return list.indices.contains(j) ? list[j].url : nil
     }
 
+    /// The folder's files, `items`, and their duplicates that `records` keep
+    /// and have not deleted, each with its flag and whether it has settings
+    /// of its own.
     func show(_ folder: URL, items: [Item], records: [URL: ImageLibrary.Record]) {
         if folder != self.folder { shotDates = [:] }
         self.folder = folder
-        self.items = ordered(items)
-        flags = records.compactMapValues(\.flag)
+        var all = items
+        var sizes: [URL: Int64] = [:]
+        for item in items { sizes[item.url] = item.size }
+        var kept: [URL: ImageLibrary.Record] = [:]
+        for (url, record) in records where record.removed != true {
+            if url.isDuplicate {
+                guard let size = sizes[url.itemFile] else { continue }
+                all.append(Item(url: url, size: size))
+            }
+            kept[url] = record
+        }
+        self.items = ordered(all)
+        flags = kept.compactMapValues(\.flag)
         // A picture's settings of its own, a clip's look.
-        edited = Set(records.filter { kind == .pictures ? $0.value.edits != nil : $0.value.look != nil }.keys)
-        selection = selection.filter { url in items.contains { $0.url == url } }
+        edited = Set(kept.filter { kind == .pictures ? $0.value.edits != nil : $0.value.look != nil }.keys)
+        selection = selection.filter { url in all.contains { $0.url == url } }
         thumbnails.forgetAll()
+        closeGrid()
     }
 
     func setFlag(_ flag: ImageLibrary.Flag?, for url: URL) { flags[url] = flag }
@@ -193,12 +236,33 @@ final class FolderBrowser: ObservableObject {
         if !edited.contains(url) { edited.insert(url) }
     }
 
+    /// A duplicate just made: listed after its file and the file's other
+    /// duplicates, with the flag and the settings it was given.
+    func add(duplicate url: URL, flag: ImageLibrary.Flag?, edited hasEdits: Bool) {
+        guard let file = items.first(where: { $0.url == url.itemFile }), !items.contains(where: { $0.url == url })
+        else { return }
+        flags[url] = flag
+        if hasEdits { edited.insert(url) }
+        items = ordered(items + [Item(url: url, size: file.size)])
+    }
+
+    /// Duplicates deleted: out of the list, the selection and the flags.
+    func remove(duplicates urls: Set<URL>) {
+        items.removeAll { urls.contains($0.url) }
+        selection.subtract(urls)
+        for url in urls {
+            flags[url] = nil
+            edited.remove(url)
+        }
+    }
+
     /// One spelling for each file: absolute, with no base URL and no `.` or
     /// `..`, so the same picture reached from the sidebar, an Open panel,
     /// Finder or a drop compares equal. A listing's URLs are relative to the
     /// folder's, which `==` tells apart from the same file's absolute URL.
     nonisolated static func canonical(_ url: URL) -> URL {
-        URL(fileURLWithPath: url.absoluteURL.standardizedFileURL.path)
+        let file = URL(fileURLWithPath: url.absoluteURL.standardizedFileURL.path)
+        return url.isDuplicate ? file.duplicate(url.duplicateNumber) : file
     }
 
     /// Every image type for `listing`'s pictures, not only RAW files: for the
@@ -239,9 +303,10 @@ final class FolderBrowser: ObservableObject {
             // each iteration writes its own slot, and none reads another's
             nonisolated(unsafe) let slots = buffer
             DispatchQueue.concurrentPerform(iterations: urls.count) { i in
-                let url = urls[i]
-                slots[i] = (kind == .pictures ? photoDate(url) : movieDate(url))
-                    ?? (try? url.resourceValues(forKeys: [.creationDateKey]))?.creationDate
+                // a duplicate was shot when its file was
+                let file = urls[i].itemFile
+                slots[i] = (kind == .pictures ? photoDate(file) : movieDate(file))
+                    ?? (try? file.resourceValues(forKeys: [.creationDateKey]))?.creationDate
             }
         }
         var dates: [URL: Date] = [:]
@@ -349,13 +414,17 @@ final class FolderBrowser: ObservableObject {
 /// time, and at most `limit` pictures are kept in memory.
 @MainActor
 final class ThumbnailStore: ObservableObject {
+    /// The sidebar's long side; the grid's store asks for larger (`side`).
     nonisolated static let size = 256
     /// Pictures or clips: a clip's thumbnail is a frame of it, as QuickTime
     /// shows it, log footage and all.
     let kind: FolderBrowser.Kind
+    /// The long side of this store's pictures, px.
+    let side: Int
 
-    init(kind: FolderBrowser.Kind = .pictures) {
+    init(kind: FolderBrowser.Kind = .pictures, side: Int = ThumbnailStore.size) {
         self.kind = kind
+        self.side = side
     }
     @Published private(set) var images: [URL: CGImage] = [:]
     /// The print each picture shows, by its key; none for a camera preview.
@@ -373,6 +442,8 @@ final class ThumbnailStore: ObservableObject {
     private let printer = PrintThumbnailMaker()
     private let clipMaker = ClipPrintMaker()
     private var printing: Set<String> = []
+    /// What `forgetAll` has let go: a preview read before it lands nowhere.
+    private var round = 0
 
     /// Where the tests keep their prints instead.
     nonisolated(unsafe) static var cacheDirectoryOverride: URL?
@@ -386,13 +457,13 @@ final class ThumbnailStore: ObservableObject {
 
     /// The key of a picture's print: the file as it is on disk, the settings
     /// it is printed with, and the app that prints it.
-    nonisolated static func printKey(_ url: URL, edits: DocumentModel.ImageEdits) -> String {
-        printKey(url, settings: json(edits))
+    nonisolated static func printKey(_ url: URL, edits: DocumentModel.ImageEdits, side: Int = size) -> String {
+        printKey(url, settings: json(edits), side: side)
     }
 
     /// A clip's graded frame, by its grade.
-    nonisolated static func printKey(_ url: URL, grade: MotionLook) -> String {
-        printKey(url, settings: json(grade))
+    nonisolated static func printKey(_ url: URL, grade: MotionLook, side: Int = size) -> String {
+        printKey(url, settings: json(grade), side: side)
     }
 
     nonisolated private static func json<T: Encodable>(_ value: T) -> String {
@@ -401,11 +472,15 @@ final class ThumbnailStore: ObservableObject {
         return (try? encoder.encode(value)).map { String(decoding: $0, as: UTF8.self) } ?? ""
     }
 
-    nonisolated private static func printKey(_ url: URL, settings: String) -> String {
-        let values = try? url.resourceValues(forKeys: [.contentModificationDateKey, .fileSizeKey])
+    nonisolated private static func printKey(_ url: URL, settings: String, side: Int) -> String {
+        let values = try? url.itemFile.resourceValues(forKeys: [.contentModificationDateKey, .fileSizeKey])
         let made = "\(Exporter.Provenance.software)|\(values?.contentModificationDate?.timeIntervalSince1970 ?? 0)|"
             + "\(values?.fileSize ?? 0)|\(settings)"
-        return hash(url.path) + "/" + hash(made)
+        // one folder an item and a size: a duplicate's print never clears its
+        // file's, nor the grid's the sidebar's
+        var item = url.isDuplicate ? "\(url.path)#\(url.duplicateNumber)" : url.path
+        if side != size { item += "@\(side)" }
+        return hash(item) + "/" + hash(made)
     }
 
     nonisolated private static func hash(_ text: String) -> String {
@@ -413,8 +488,9 @@ final class ThumbnailStore: ObservableObject {
     }
 
     /// Show `url`'s picture: its print, when it has settings of its own
-    /// (`edits`), otherwise the camera's preview.
-    func request(_ url: URL, edits: DocumentModel.ImageEdits?) {
+    /// (`edits`), otherwise the camera's preview; until its print is made,
+    /// `interim` if given (the sidebar's smaller one, for the grid).
+    func request(_ url: URL, edits: DocumentModel.ImageEdits?, interim: CGImage? = nil) {
         clock += 1
         lastUsed[url] = clock
         guard let edits else {
@@ -422,21 +498,23 @@ final class ThumbnailStore: ObservableObject {
             readPreview(url)
             return
         }
-        let key = Self.printKey(url, edits: edits)
+        let key = Self.printKey(url, edits: edits, side: side)
         if shownPrint[url] == key { return }
         if let cached = Self.loadCached(key) {
             put(cached, for: url, print: key)
             return
         }
-        if images[url] == nil { readPreview(url) }
+        if images[url] == nil {
+            if let interim { put(interim, for: url, print: nil) } else { readPreview(url) }
+        }
         makePrint(url, edits: edits, key: key)
     }
 
     /// The print on screen, shrunk, for the picture it is of: no render of
     /// its own. Kept in the disk cache too.
     func setPrint(_ image: CGImage, for url: URL, edits: DocumentModel.ImageEdits) {
-        guard let small = Self.shrink(image) else { return }
-        let key = Self.printKey(url, edits: edits)
+        guard let small = Self.shrink(image, to: side) else { return }
+        let key = Self.printKey(url, edits: edits, side: side)
         put(small, for: url, print: key)
         DispatchQueue.global(qos: .utility).async { Self.saveCached(small, key: key) }
     }
@@ -450,7 +528,7 @@ final class ThumbnailStore: ObservableObject {
     /// Show a clip's frame: graded with its own look, if it has one, made in
     /// the background and cached as a picture's print is; the frame as
     /// QuickTime shows it meanwhile, and for a clip with no look of its own.
-    func requestClip(_ url: URL, grade: MotionLook?) {
+    func requestClip(_ url: URL, grade: MotionLook?, interim: CGImage? = nil) {
         clock += 1
         lastUsed[url] = clock
         guard let grade else {
@@ -458,21 +536,23 @@ final class ThumbnailStore: ObservableObject {
             readPreview(url)
             return
         }
-        let key = Self.printKey(url, grade: grade)
+        let key = Self.printKey(url, grade: grade, side: side)
         if shownPrint[url] == key { return }
         if let cached = Self.loadCached(key) {
             put(cached, for: url, print: key)
             return
         }
-        if images[url] == nil { readPreview(url) }
+        if images[url] == nil {
+            if let interim { put(interim, for: url, print: nil) } else { readPreview(url) }
+        }
         guard !printing.contains(key) else { return }
         printing.insert(key)
-        let maker = clipMaker, round = clipMaker.round
+        let maker = clipMaker, round = clipMaker.round, side = side
         Task { [weak self] in
-            let image = await maker.make(url, grade: grade, round: round)
+            let image = await maker.make(url.itemFile, grade: grade, round: round, side: side)
             guard let self else { return }
             self.printing.remove(key)
-            guard let image, let small = Self.shrink(image) else { return }
+            guard let image, let small = Self.shrink(image, to: side) else { return }
             DispatchQueue.global(qos: .utility).async { Self.saveCached(small, key: key) }
             self.put(small, for: url, print: key)
         }
@@ -485,6 +565,7 @@ final class ThumbnailStore: ObservableObject {
     }
 
     func forgetAll() {
+        round += 1
         previews.cancelAllOperations()
         printer.cancelAll()
         clipMaker.cancelAll()
@@ -514,11 +595,12 @@ final class ThumbnailStore: ObservableObject {
     private func readPreview(_ url: URL) {
         guard images[url] == nil, !reading.contains(url) else { return }
         reading.insert(url)
-        let kind = self.kind
+        let kind = self.kind, side = side, round = round
         previews.addOperation { [weak self] in
-            let thumb = kind == .clips ? Self.clipFrame(url) : Self.cameraPreview(url)
+            let thumb = kind == .clips ? Self.clipFrame(url.itemFile, side: side) : Self.cameraPreview(url.itemFile, side: side)
             Task { @MainActor in
-                guard let self else { return }
+                // one read before forgetAll goes nowhere
+                guard let self, self.round == round else { return }
                 self.reading.remove(url)
                 // A print that came in meanwhile stays.
                 if let thumb, self.shownPrint[url] == nil { self.put(thumb, for: url, print: nil) }
@@ -529,11 +611,12 @@ final class ThumbnailStore: ObservableObject {
     private func makePrint(_ url: URL, edits: DocumentModel.ImageEdits, key: String) {
         guard !printing.contains(key) else { return }
         printing.insert(key)
-        printer.make(url, edits: edits) { [weak self] image in
+        let side = side
+        printer.make(url.itemFile, edits: edits, side: side) { [weak self] image in
             Task { @MainActor in
                 guard let self else { return }
                 self.printing.remove(key)
-                guard let image, let small = Self.shrink(image) else { return }
+                guard let image, let small = Self.shrink(image, to: side) else { return }
                 DispatchQueue.global(qos: .utility).async { Self.saveCached(small, key: key) }
                 self.put(small, for: url, print: key)
             }
@@ -542,11 +625,11 @@ final class ThumbnailStore: ObservableObject {
 
     /// The camera's own preview of a file, from its embedded JPEG where it has
     /// one, upright.
-    nonisolated static func cameraPreview(_ url: URL) -> CGImage? {
+    nonisolated static func cameraPreview(_ url: URL, side: Int = size) -> CGImage? {
         guard let source = CGImageSourceCreateWithURL(url as CFURL, [kCGImageSourceShouldCache: false] as CFDictionary)
         else { return nil }
         let options: [CFString: Any] = [kCGImageSourceCreateThumbnailFromImageIfAbsent: true,
-                                        kCGImageSourceThumbnailMaxPixelSize: size,
+                                        kCGImageSourceThumbnailMaxPixelSize: side,
                                         kCGImageSourceCreateThumbnailWithTransform: true,
                                         kCGImageSourceShouldCacheImmediately: true]
         return CGImageSourceCreateThumbnailAtIndex(source, 0, options as CFDictionary)
@@ -554,11 +637,11 @@ final class ThumbnailStore: ObservableObject {
 
     /// A frame of a clip a tenth of the way in (at most a second), upright, as
     /// AVFoundation shows it: log footage looks flat, as in QuickTime.
-    nonisolated static func clipFrame(_ url: URL) -> CGImage? {
+    nonisolated static func clipFrame(_ url: URL, side: Int = size) -> CGImage? {
         let asset = AVURLAsset(url: url)
         let generator = AVAssetImageGenerator(asset: asset)
         generator.appliesPreferredTrackTransform = true
-        generator.maximumSize = CGSize(width: size, height: size)
+        generator.maximumSize = CGSize(width: side, height: side)
         let done = DispatchSemaphore(value: 0)
         nonisolated(unsafe) var frame: CGImage?
         Task.detached {
@@ -621,12 +704,13 @@ final class PrintThumbnailMaker: @unchecked Sendable {
     private let lock = NSLock()
     private var generation = 0
 
-    func make(_ url: URL, edits: DocumentModel.ImageEdits, done: @escaping @Sendable (CGImage?) -> Void) {
+    func make(_ url: URL, edits: DocumentModel.ImageEdits, side: Int = ThumbnailStore.size,
+              done: @escaping @Sendable (CGImage?) -> Void) {
         lock.lock(); let mine = generation; lock.unlock()
         queue.async {
             self.lock.lock(); let current = mine == self.generation; self.lock.unlock()
             guard current else { return done(nil) }
-            done(autoreleasepool { self.render(url, edits: edits) })
+            done(autoreleasepool { self.render(url, edits: edits, side: side) })
         }
     }
 
@@ -634,7 +718,7 @@ final class PrintThumbnailMaker: @unchecked Sendable {
         lock.lock(); generation += 1; lock.unlock()
     }
 
-    private func render(_ url: URL, edits: DocumentModel.ImageEdits) -> CGImage? {
+    private func render(_ url: URL, edits: DocumentModel.ImageEdits, side: Int) -> CGImage? {
         do {
             if renderer == nil { renderer = try Renderer() }
             guard let renderer else { return nil }
@@ -642,7 +726,7 @@ final class PrintThumbnailMaker: @unchecked Sendable {
             let options = RawLoader.Options(whiteBalance: edits.whiteBalance,
                                             filmReference: film?.referenceIlluminant ?? "D55",
                                             temperature: edits.customTemperature, tint: edits.customTint,
-                                            maxDimension: 512)
+                                            maxDimension: max(512, side))
             let decoded = try RawLoader.load(url: url, options: options)
             let resolved = try RenderEngine.resolved(edits.recipe, pixels: decoded.pixels,
                                                      width: decoded.width, height: decoded.height)
@@ -681,14 +765,14 @@ actor ClipPrintMaker {
     nonisolated func cancelAll() { generation.withLock { $0 += 1 } }
     nonisolated private func isCurrent(_ round: Int) -> Bool { generation.withLock { $0 == round } }
 
-    func make(_ url: URL, grade: MotionLook, round: Int) async -> CGImage? {
+    func make(_ url: URL, grade: MotionLook, round: Int, side: Int = ThumbnailStore.size) async -> CGImage? {
         release?.cancel()
         waiting += 1
         let before = last
         let job = Task { () -> CGImage? in
             await before?.value
             guard self.isCurrent(round) else { return nil }
-            return await self.render(url, grade: grade, round: round)
+            return await self.render(url, grade: grade, round: round, side: side)
         }
         last = Task { _ = await job.value }
         let image = await job.value
@@ -708,7 +792,7 @@ actor ClipPrintMaker {
         }
     }
 
-    private func render(_ url: URL, grade: MotionLook, round: Int) async -> CGImage? {
+    private func render(_ url: URL, grade: MotionLook, round: Int, side: Int) async -> CGImage? {
         do {
             let info = try await ClipInfo.load(url)
             var settings = grade.input
@@ -726,7 +810,7 @@ actor ClipPrintMaker {
             guard let pipeline, isCurrent(round) else { return nil }
             pipeline.setLUT(lut)
             let w = CVPixelBufferGetWidth(frame), h = CVPixelBufferGetHeight(frame)
-            let scale = min(1, Double(ThumbnailStore.size) / Double(max(w, h)))
+            let scale = min(1, Double(side) / Double(max(w, h)))
             return try pipeline.thumbnail(frame, width: max(1, Int((Double(w) * scale).rounded())),
                                           height: max(1, Int((Double(h) * scale).rounded())),
                                           effects: look.effectsAsPrinted, settings: settings,

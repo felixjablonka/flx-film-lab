@@ -14,6 +14,8 @@ class MotionCanvas;
 class Inspector;
 class MotionInspector;
 class SettingsDialog;
+class FolderGrid;
+class UpdateDialog;
 class QAction;
 class QComboBox;
 class QMenu;
@@ -37,6 +39,12 @@ public:
 
     Mode mode() const { return m_mode; }
     void setMode(Mode mode);
+    // The folder as a grid filling the window, in the half on screen
+    // (FolderGrid, View > Grid): the sidebar's, the editor's and the
+    // inspector's place while it shows.
+    void setGridShown(bool on);
+    bool gridShown() const;
+    FolderGrid *grid(Mode mode) const { return mode == Mode::Motion ? m_motionGrid : m_stillsGrid; }
     // A file handed to the app, from Explorer or a drop: a movie opens in
     // Motion, anything else in Stills, and the window switches to that half.
     void openFile(const QString &path);
@@ -48,6 +56,9 @@ public:
     void openFolderDialog();
     // Every picture or clip selected but the rejects, into a folder.
     void exportSelectedDialog();
+    // Asks before duplicates are deleted: their settings and flags go, the
+    // files and the files' other duplicates stay.
+    bool confirmDeleteDuplicates(const std::vector<QString> &paths);
     // The export's size beside its format (ExportSize): the menu made again
     // for the long edge kept, and a choice in it taken.
     void rebuildSizeMenu();
@@ -99,8 +110,13 @@ private:
     QAction *m_copyLook, *m_pasteLook;
     // each half's sidebar, with the line beside it
     QWidget *m_stillsSidebar, *m_motionSidebar;
+    QStackedWidget *m_stillsStack = nullptr, *m_motionStack = nullptr;
+    FolderGrid *m_stillsGrid = nullptr, *m_motionGrid = nullptr;
+    QAction *m_gridAction = nullptr;
     bool m_followingScreen = false;
     SettingsDialog *m_settings = nullptr;
+    // Check for Updates' dialog, made when a check first has something to show
+    UpdateDialog *m_updateDialog = nullptr;
     QMenu *m_presets;
     QComboBox *m_format, *m_size, *m_codec, *m_compression;
     QString m_compressionKey;           // what the compression menu lists, to make it again only when it changes

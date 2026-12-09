@@ -19,6 +19,7 @@ struct SettingsView: View {
                 .tabItem { Label("Films", systemImage: "film.stack") }
         }
         .preferredColorScheme(.dark)
+        .background(UpdateWindowOpener(updates: .shared))
     }
 }
 
@@ -39,6 +40,8 @@ private struct GeneralSettings: View {
     @AppStorage(Exporter.ExportComment.filmKey) private var commentFilm = true
     @AppStorage(Exporter.ExportComment.paperKey) private var commentPaper = true
     @AppStorage(Exporter.ExportComment.filterKey) private var commentFilter = true
+    @AppStorage(UpdateCheck.automaticKey) private var checkForUpdates = true
+    @ObservedObject private var updates = UpdateCheck.shared
 
     /// The comment the ticks would write, on Tri-X through a red filter on
     /// Multigrade.
@@ -80,6 +83,17 @@ private struct GeneralSettings: View {
                 Toggle("Paper or print film", isOn: $commentPaper)
                 Toggle("Camera filter", isOn: $commentFilter)
                 note("What an exported picture's EXIF comment says, and its description where the camera left none, and an exported clip's description. A slide and an instant print, seen as they are, name no paper. With none ticked, nothing is written there; a camera's own comment and description stay either way. \(commentExample)")
+            }
+            SwiftUI.Section("Updates") {
+                Toggle("Check for updates once a week", isOn: $checkForUpdates)
+                HStack {
+                    note(updates.lastCheck.map { "Last checked \($0.formatted(date: .long, time: .shortened))." }
+                         ?? "Not checked yet.")
+                    Spacer()
+                    Button("Check Now") { updates.checkNow() }
+                        .disabled(updates.state == .checking)
+                }
+                note("FLX Film Lab asks GitHub whether a newer version has been released, and offers to download it. It sends nothing but its version number, and installs nothing itself.")
             }
         }
         .formStyle(.grouped)

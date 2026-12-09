@@ -96,6 +96,9 @@ private:
     Switch *m_commentEditedWith, *m_commentFilm, *m_commentPaper, *m_commentFilter;
     QLabel *m_commentExample;
     QLabel *m_monitor;
+    Switch *m_checkUpdates;
+    QLabel *m_lastCheck;
+    QPushButton *m_checkNow;
     QRadioButton *m_carryLook, *m_defaultStocks, *m_followsFilm, *m_staysWithKind;
     StockPicker *m_defaultFilm, *m_defaultPaper;
     QWidget *m_defaultPaperRow;

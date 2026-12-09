@@ -5,7 +5,9 @@
 #include "DisplayColour.h"
 #include "Icons.h"
 #include "Document.h"
+#include "Duplicates.h"
 #include "Exporter.h"
+#include "FolderGrid.h"
 #include "FolderSidebar.h"
 #include "Inspector.h"
 #include "MotionCanvas.h"
@@ -15,6 +17,7 @@
 #include "Theme.h"
 #include "TransportBar.h"
 #include "Widgets.h"
+#include "UpdateCheck.h"
 
 #include <QAbstractItemView>
 #include <QAction>
@@ -43,6 +46,7 @@
 #include <QPushButton>
 #include <QShortcut>
 #include <QSpinBox>
+#include <QListView>
 #include <QStackedWidget>
 #include <QStandardPaths>
 #include <QToolBar>
@@ -152,6 +156,7 @@ QWidget *MainWindow::sidebarFor(FolderSidebar *sidebar, bool motion)
     layout->addWidget(divider());
     connect(sidebar, &FolderSidebar::openFolderRequested, this, &MainWindow::openFolderDialog);
     connect(sidebar, &FolderSidebar::exportSelectedRequested, this, &MainWindow::exportSelectedDialog);
+    connect(sidebar, &FolderSidebar::gridRequested, this, [this] { setGridShown(true); });
     if (motion)
         return box;
     connect(sidebar, &FolderSidebar::openRequested, this, [this](const QString &path) { m_doc.open(path); });
@@ -162,6 +167,12 @@ QWidget *MainWindow::sidebarFor(FolderSidebar *sidebar, bool motion)
     connect(sidebar, &FolderSidebar::pasteToSelectedRequested, this, [this] { m_doc.pasteSettingsToSelected(); });
     connect(sidebar, &FolderSidebar::cancelBatchRequested, this, [this] { m_doc.cancelBatch(); });
     connect(sidebar, &FolderSidebar::stepRequested, this, [this](int offset) { m_doc.showNeighbour(offset); });
+    connect(sidebar, &FolderSidebar::duplicateRequested, this,
+            [this](const std::vector<QString> &paths) { m_doc.duplicate(paths); });
+    connect(sidebar, &FolderSidebar::deleteDuplicatesRequested, this, [this](const std::vector<QString> &paths) {
+        if (confirmDeleteDuplicates(paths))
+            m_doc.deleteDuplicates(paths);
+    });
     return box;
 }
 
@@ -179,7 +190,24 @@ QWidget *MainWindow::buildStills()
     layout->addWidget(divider());
     layout->addWidget(m_inspector);
     connect(m_canvas, &Canvas::openRequested, this, &MainWindow::openDialog);
-    return page;
+    // the grid in the editor's place, while it shows
+    m_stillsGrid = new FolderGrid(m_doc.browser());
+    connect(m_stillsGrid, &FolderGrid::openRequested, this, [this](const QString &path) {
+        m_doc.browser().setSelection({path});
+        setGridShown(false);
+        m_doc.open(path);
+    });
+    connect(m_stillsGrid, &FolderGrid::closeRequested, this, [this] { setGridShown(false); });
+    connect(m_stillsGrid, &FolderGrid::flagRequested, this,
+            [this](std::optional<ImageLibrary::Flag> f) { m_doc.flagSelection(f); });
+    connect(m_stillsGrid, &FolderGrid::flagPathRequested, this,
+            [this](const QString &path, std::optional<ImageLibrary::Flag> f) { m_doc.flagPaths({path}, f); });
+    connect(m_stillsGrid, &FolderGrid::duplicateRequested, this,
+            [this](const std::vector<QString> &paths) { m_doc.duplicate(paths); });
+    m_stillsStack = new QStackedWidget;
+    m_stillsStack->addWidget(page);
+    m_stillsStack->addWidget(m_stillsGrid);
+    return m_stillsStack;
 }
 
 QWidget *MainWindow::buildMotion()
@@ -202,7 +230,23 @@ QWidget *MainWindow::buildMotion()
     layout->addWidget(divider());
     layout->addWidget(m_motionInspector);
     connect(m_motionCanvas, &MotionCanvas::openRequested, this, &MainWindow::openDialog);
-    return page;
+    m_motionGrid = new FolderGrid(m_motion.browser());
+    connect(m_motionGrid, &FolderGrid::openRequested, this, [this](const QString &path) {
+        m_motion.browser().setSelection({path});
+        setGridShown(false);
+        m_motion.open(path);
+    });
+    connect(m_motionGrid, &FolderGrid::closeRequested, this, [this] { setGridShown(false); });
+    connect(m_motionGrid, &FolderGrid::flagRequested, this,
+            [this](std::optional<ImageLibrary::Flag> f) { m_motion.flagSelection(f); });
+    connect(m_motionGrid, &FolderGrid::flagPathRequested, this,
+            [this](const QString &path, std::optional<ImageLibrary::Flag> f) { m_motion.flagPaths({path}, f); });
+    connect(m_motionGrid, &FolderGrid::duplicateRequested, this,
+            [this](const std::vector<QString> &paths) { m_motion.duplicate(paths); });
+    m_motionStack = new QStackedWidget;
+    m_motionStack->addWidget(page);
+    m_motionStack->addWidget(m_motionGrid);
+    return m_motionStack;
 }
 
 MotionInspector *MainWindow::makeMotionInspector()
@@ -224,6 +268,12 @@ QWidget *MainWindow::makeMotionSidebar()
     connect(sidebar, &FolderSidebar::pasteToSelectedRequested, this, [this] { m_motion.pasteLookToSelected(); });
     connect(sidebar, &FolderSidebar::cancelBatchRequested, this, [this] { m_motion.cancelExport(); });
     connect(sidebar, &FolderSidebar::stepRequested, this, [this](int offset) { m_motion.showNeighbour(offset); });
+    connect(sidebar, &FolderSidebar::duplicateRequested, this,
+            [this](const std::vector<QString> &paths) { m_motion.duplicate(paths); });
+    connect(sidebar, &FolderSidebar::deleteDuplicatesRequested, this, [this](const std::vector<QString> &paths) {
+        if (confirmDeleteDuplicates(paths))
+            m_motion.deleteDuplicates(paths);
+    });
     return sidebarFor(sidebar, true);
 }
 
@@ -306,6 +356,23 @@ MainWindow::MainWindow(Document &document, MotionDocument &motion, QWidget *pare
     m_exportSelected = menuAction(file, QStringLiteral("Export &Selected…"),
                                   QKeySequence(Qt::CTRL | Qt::SHIFT | Qt::Key_E), this, [this] { exportSelectedDialog(); });
     m_exportLUT = menuAction(file, QStringLiteral("Export &LUT…"), {}, this, [this] { exportLUTDialog(); });
+    file->addSeparator();
+    // a second edit of the picture or clip on screen, no second file
+    menuAction(file, QStringLiteral("&Duplicate"), QKeySequence(Qt::CTRL | Qt::Key_D), this, [this] {
+        if (m_mode == Mode::Motion)
+            m_motion.duplicate();
+        else
+            m_doc.duplicate();
+    });
+    menuAction(file, QStringLiteral("Delete Dupli&cate…"), {}, this, [this] {
+        const QString current = m_mode == Mode::Motion ? m_motion.clipPath() : m_doc.filePath();
+        if (!duplicates::isDuplicate(current) || !confirmDeleteDuplicates({current}))
+            return;
+        if (m_mode == Mode::Motion)
+            m_motion.deleteDuplicates({current});
+        else
+            m_doc.deleteDuplicates({current});
+    });
     file->addSeparator();
     // in File, not Edit: Edit is hidden in Motion, and Settings are both halves'
     menuAction(file, QStringLiteral("Se&ttings…"), QKeySequence(Qt::CTRL | Qt::Key_Comma), this,
@@ -392,6 +459,10 @@ MainWindow::MainWindow(Document &document, MotionDocument &motion, QWidget *pare
         else
             m_doc.showNeighbour(1);
     });
+    // the folder filling the window, to cull it, and back
+    m_gridAction = menuAction(view, QStringLiteral("&Grid"), QKeySequence(Qt::CTRL | Qt::Key_G), this,
+                              [this] { setGridShown(!gridShown()); });
+    m_gridAction->setCheckable(true);
     // one order for both halves' folders: either browser sorts both
     FolderSidebar::addSortMenu(view, QStringLiteral("So&rt Folder By"), m_doc.browser());
     view->addSeparator();
@@ -415,6 +486,13 @@ MainWindow::MainWindow(Document &document, MotionDocument &motion, QWidget *pare
     connect(m_presets, &QMenu::aboutToShow, this, [this] { m_doc.reloadPresets(); });
 
     QMenu *help = menuBar()->addMenu(QStringLiteral("&Help"));
+    menuAction(help, QStringLiteral("Check for &Updates…"), {}, this, [] { UpdateCheck::shared().checkNow(); });
+    help->addSeparator();
+    // the dialog shows whatever a check, asked for or weekly, has to say
+    connect(&UpdateCheck::shared(), &UpdateCheck::stateChanged, this, [this] {
+        if (!m_updateDialog && UpdateCheck::shared().state().phase != UpdateCheck::Phase::None)
+            m_updateDialog = new UpdateDialog(UpdateCheck::shared(), this);
+    });
     menuAction(help, QStringLiteral("agx-emulsion / spektrafilm"), {}, this,
               [] { QDesktopServices::openUrl(QUrl(QStringLiteral("https://github.com/andreavolpato/spektrafilm"))); });
     menuAction(help, QStringLiteral("NegPy"), {}, this,
@@ -651,6 +729,24 @@ MainWindow::MainWindow(Document &document, MotionDocument &motion, QWidget *pare
         resize(1440, 900);
 }
 
+void MainWindow::setGridShown(bool on)
+{
+    QStackedWidget *stack = m_mode == Mode::Motion ? m_motionStack : m_stillsStack;
+    if (!stack)
+        return;
+    stack->setCurrentIndex(on ? 1 : 0);
+    if (m_gridAction)
+        m_gridAction->setChecked(on);
+    if (on)
+        grid(m_mode)->list()->setFocus();
+}
+
+bool MainWindow::gridShown() const
+{
+    const QStackedWidget *stack = m_mode == Mode::Motion ? m_motionStack : m_stillsStack;
+    return stack && stack->currentIndex() == 1;
+}
+
 void MainWindow::setMode(Mode mode)
 {
     m_mode = mode;
@@ -676,6 +772,8 @@ void MainWindow::setMode(Mode mode)
     m_motionMode->setCheckable(true);
     m_stillsMode->setChecked(!motion);
     m_motionMode->setChecked(motion);
+    if (m_gridAction)
+        m_gridAction->setChecked(gridShown());
     // a clip keeps playing behind the stills half otherwise
     if (!motion)
         m_motion.pause();
@@ -755,7 +853,7 @@ void MainWindow::refresh()
     const bool motion = m_mode == Mode::Motion;
     const QString shown = motion ? m_motion.clipPath() : m_doc.filePath();
     setWindowTitle(shown.isEmpty() ? QStringLiteral("FLX Film Lab")
-                                   : QFileInfo(shown).fileName() + QStringLiteral(" — FLX Film Lab"));
+                                   : duplicates::name(shown) + QStringLiteral(" — FLX Film Lab"));
     const auto undoName = motion ? m_motion.history().undoName() : m_doc.history().undoName();
     const auto redoName = motion ? m_motion.history().redoName() : m_doc.history().redoName();
     m_undo->setText(undoName ? QStringLiteral("&Undo %1").arg(QString::fromStdString(*undoName)) : QStringLiteral("&Undo"));
@@ -923,6 +1021,31 @@ void MainWindow::openFolderDialog()
         m_motion.openFolder(folder);
     else
         m_doc.openFolder(folder);
+}
+
+bool MainWindow::confirmDeleteDuplicates(const std::vector<QString> &paths)
+{
+    std::vector<QString> doomed;
+    for (const QString &path : paths)
+        if (duplicates::isDuplicate(path))
+            doomed.push_back(path);
+    if (doomed.empty())
+        return false;
+    QMessageBox box(this);
+    box.setIcon(QMessageBox::Warning);
+    box.setWindowTitle(QStringLiteral("Delete Duplicate"));
+    box.setText(doomed.size() == 1 ? QStringLiteral("Delete the duplicate %1?").arg(duplicates::name(doomed.front()))
+                                   : QStringLiteral("Delete %1 duplicates?").arg(doomed.size()));
+    box.setInformativeText(doomed.size() == 1
+                               ? QStringLiteral("Its settings and its flag go. The file stays, with its own settings "
+                                                "and any other duplicates.")
+                               : QStringLiteral("Their settings and flags go. The files stay, with their own settings "
+                                                "and any other duplicates."));
+    QPushButton *remove = box.addButton(QStringLiteral("Delete"), QMessageBox::DestructiveRole);
+    box.addButton(QMessageBox::Cancel);
+    box.setDefaultButton(QMessageBox::Cancel);
+    box.exec();
+    return box.clickedButton() == remove;
 }
 
 void MainWindow::exportSelectedDialog()
@@ -1114,7 +1237,7 @@ void MainWindow::chooseCompression(int choice)
 QString MainWindow::exportFilename() const
 {
     const QString stem = m_doc.filePath().isEmpty() ? QStringLiteral("FLX Film Lab")
-                                                    : QFileInfo(m_doc.filePath()).completeBaseName();
+                                                    : duplicates::exportStem(m_doc.filePath());
     const ProfilePack *film = const_cast<Document &>(m_doc).filmPack();
     QString name = film ? QString::fromStdString(film->name) : QStringLiteral("film");
     name.remove(QLatin1Char(' '));
@@ -1147,7 +1270,7 @@ void MainWindow::exportDialog()
     if (!m_doc.canExport())
         return;
     const ExportFormat format = ExportFormat(m_format->currentData().toInt());
-    const QString folder = appSettings().value("exportFolder", QFileInfo(m_doc.filePath()).absolutePath()).toString();
+    const QString folder = appSettings().value("exportFolder", duplicates::folder(m_doc.filePath())).toString();
     const QString suggested = QDir(folder).filePath(exportFilename() + QLatin1Char('.') + formatExtension(format));
     const ExportSize size = exportSize();
     // the size in the caption, as the Mac's panel says it

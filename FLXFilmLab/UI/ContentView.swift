@@ -68,6 +68,18 @@ struct ContentView: View {
 
     var body: some View {
         HStack(spacing: 0) {
+            if model.showsGrid {
+                FolderGrid(browser: model.browser,
+                           open: { url in
+                               model.browser.selection = [url]
+                               model.showsGrid = false
+                               model.open(url: url)
+                           },
+                           close: { model.showsGrid = false },
+                           flag: { model.flagSelection($0) },
+                           flagOne: { model.flag($1, for: [$0]) },
+                           duplicate: { model.duplicate($0) })
+            } else {
             if showSidebar {
                 FolderSidebar(browser: model.browser,
                               open: { model.open(url: $0) },
@@ -76,7 +88,10 @@ struct ContentView: View {
                               flagOne: { model.flag($1, for: [$0]) },
                               pasteToSelected: { model.pasteSettingsToSelected() },
                               exportSelected: { FolderPanels.exportSelected(model) },
-                              cancelBatch: { model.cancelBatch() })
+                              cancelBatch: { model.cancelBatch() },
+                              duplicate: { model.duplicate($0) },
+                              deleteDuplicates: { DuplicatePanels.confirmDelete($0) { model.deleteDuplicates($0) } },
+                              showGrid: { model.showsGrid = true })
                     .equatable()
                     .id(textSize)
                 Divider()
@@ -85,10 +100,11 @@ struct ContentView: View {
             Divider()
             InspectorView(model: model, selectedMask: $selectedMask)
                 .id(textSize)
+            }
         }
         .frame(minWidth: 1080, minHeight: 700)
         .background(Color(nsColor: .windowBackgroundColor))
-        .background { HalfTitle(model.fileURL?.lastPathComponent ?? "FLX Film Lab") }
+        .background { HalfTitle(model.fileURL?.itemName ?? "FLX Film Lab") }
         // A mask selected on one image means nothing on the next.
         .onChange(of: model.fileURL) { selectedMask = nil }
         // Hiding the lines puts editing down; choosing a mask or gradient to
@@ -168,7 +184,7 @@ struct ContentView: View {
     private var exportSize: ExportSize { ExportSize(stored: exportSizeMode, longEdge: exportLongEdge) }
 
     private var exportFilename: String {
-        let stem = model.fileURL?.deletingPathExtension().lastPathComponent ?? "FLX Film Lab"
+        let stem = model.fileURL?.exportStem ?? "FLX Film Lab"
         let film = model.filmPack?.name.replacingOccurrences(of: " ", with: "") ?? "film"
         return "\(stem)_\(film)"
     }

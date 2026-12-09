@@ -23,7 +23,7 @@ cd "$(dirname "$0")"
 
 APP_NAME="FLX Film Lab"
 # The version a release is built as; the release workflow sets it from the tag.
-VERSION="${VERSION:-2.2.0}"
+VERSION="${VERSION:-2.3.0}"
 # The binary inside the bundle, which refuse_if_running looks for.
 EXECUTABLE="FLXFilmLab"
 # The oldest macOS this is built to run on, on Apple Silicon only (since 1.1.2;
@@ -105,10 +105,12 @@ APP_SOURCES=(
   FLXFilmLab/App/RenderEngine.swift
   FLXFilmLab/App/Presets.swift
   FLXFilmLab/App/EditHistory.swift
+  FLXFilmLab/App/Duplicates.swift
   FLXFilmLab/App/ImageLibrary.swift
   FLXFilmLab/App/FolderBrowser.swift
   FLXFilmLab/App/DocumentModel.swift
   FLXFilmLab/App/AppMode.swift
+  FLXFilmLab/App/UpdateCheck.swift
   FLXFilmLab/App/FLXFilmLabApp.swift
   FLXFilmLab/UI/ControlVocabulary.swift
   FLXFilmLab/UI/Controls.swift
@@ -119,6 +121,7 @@ APP_SOURCES=(
   FLXFilmLab/UI/InspectorView.swift
   FLXFilmLab/UI/SettingsView.swift
   FLXFilmLab/UI/FolderSidebar.swift
+  FLXFilmLab/UI/FolderGrid.swift
   FLXFilmLab/UI/ContentView.swift
 )
 
@@ -133,10 +136,12 @@ CORE_SOURCES=(
   FLXFilmLab/App/RenderEngine.swift
   FLXFilmLab/App/Presets.swift
   FLXFilmLab/App/EditHistory.swift
+  FLXFilmLab/App/Duplicates.swift
   FLXFilmLab/App/ImageLibrary.swift
   FLXFilmLab/App/FolderBrowser.swift
   FLXFilmLab/App/DocumentModel.swift
   FLXFilmLab/App/AppMode.swift
+  FLXFilmLab/App/UpdateCheck.swift
   FLXFilmLab/UI/ControlVocabulary.swift
 )
 CORE_DIR="$BUILD_DIR/core"

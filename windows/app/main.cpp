@@ -20,6 +20,8 @@
 //   --display-colour F  every monitor's colour mode and profile, and what the previews do with them, to F
 //   --self-test RAWS    with --library: the folder workflow driven in the app, four of RAWS' files
 //                       copied into DIR (SelfTest); --self-test-clips CLIPS for Motion's too
+//   --check-for-updates  ask GitHub for the latest release now, as Check for Updates does, say what it
+//                       found and quit (with --library, its settings there)
 //
 // The file may be a folder: it opens in the sidebar, in the half that has its
 // kind of file, and --screenshot waits for the sidebar's first pictures too.
@@ -40,6 +42,7 @@
 #include "SelfTest.h"
 #include "Theme.h"
 #include "Thumbnails.h"
+#include "UpdateCheck.h"
 #include "version.h"
 
 #include <QApplication>
@@ -174,12 +177,14 @@ int main(int argc, char **argv)
     const QCommandLineOption iconSheet(QStringLiteral("icon-sheet"),
                                        QStringLiteral("Every toolbar icon, normal and on, to PNG, at 2x."),
                                        QStringLiteral("png"));
+    const QCommandLineOption checkForUpdates(QStringLiteral("check-for-updates"),
+                                             QStringLiteral("Ask GitHub for the latest release, then quit."));
     const QCommandLineOption textSize(QStringLiteral("text-size"),
                                       QStringLiteral("The panels' text size for this run: Standard, Larger or Largest."),
                                       QStringLiteral("size"));
     parser.addOptions({screenshot, exportTo, longEdge, size, recipe, preview, savePreview, bench, cropping, select,
                        whiteBalance, at, play, codec, compression, grainGauge, exportLUT, loupe, saveLoupe, saveOriginal, libraryDir, selfTest,
-                       selfTestClips, displayColour, textSize, iconSheet});
+                       selfTestClips, displayColour, textSize, iconSheet, checkForUpdates});
     parser.addHelpOption();
     parser.process(app);
 
@@ -216,6 +221,25 @@ int main(int argc, char **argv)
         libraryAt = QDir(parser.value(libraryDir)).filePath(QStringLiteral("Library"));
         ThumbnailStore::cacheDirectoryOverride = QDir(parser.value(libraryDir)).filePath(QStringLiteral("Thumbnails"));
     }
+    if (parser.isSet(checkForUpdates)) {
+        // the check the Help menu makes, its answer printed: newer, up to date or why it failed
+        UpdateCheck &updates = UpdateCheck::shared();
+        QObject::connect(&updates, &UpdateCheck::stateChanged, &app, [&updates] {
+            const UpdateCheck::State &s = updates.state();
+            if (s.phase == UpdateCheck::Phase::Checking)
+                return;
+            if (s.phase == UpdateCheck::Phase::Newer)
+                std::printf("newer: %s (this is %s), download %s\n", qPrintable(s.release.version),
+                            qPrintable(s.current), qPrintable(s.release.download.toString()));
+            else if (s.phase == UpdateCheck::Phase::UpToDate)
+                std::printf("up to date: %s\n", qPrintable(s.current));
+            else
+                std::printf("failed: %s\n", qPrintable(s.why));
+            QCoreApplication::exit(s.phase == UpdateCheck::Phase::Failed ? 1 : 0);
+        });
+        updates.checkNow();
+        return app.exec();
+    }
     ImageLibrary library(libraryAt);
     Document document(appData(), library);
     if (parser.isSet(preview))
@@ -251,6 +275,8 @@ int main(int argc, char **argv)
                 });
             }
         });
+        // a week after the last check, a while after launch (Settings can turn it off)
+        UpdateCheck::shared().scheduleLaunchCheck();
     }
 
     if (parser.isSet(selfTest)) {

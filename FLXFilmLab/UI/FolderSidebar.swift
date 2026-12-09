@@ -31,6 +31,12 @@ struct FolderSidebar: View, Equatable {
     let pasteToSelected: () -> Void
     let exportSelected: () -> Void
     let cancelBatch: () -> Void
+    /// Duplicates of these, each right after its file (Duplicates.swift).
+    let duplicate: ([URL]) -> Void
+    /// These duplicates deleted, once confirmed; never a file.
+    let deleteDuplicates: ([URL]) -> Void
+    /// The folder as a grid filling the window (FolderGrid).
+    let showGrid: () -> Void
 
     static var width: CGFloat { pt(236) }
     private var noun: String { browser.kind.noun }
@@ -41,7 +47,7 @@ struct FolderSidebar: View, Equatable {
                 FolderHeader(folder: folder, noun: noun, summary: summary, filter: browser.filter,
                              setFilter: { [browser] in browser.filter = $0 },
                              order: browser.order, setOrder: { [browser] in browser.setOrder($0) },
-                             openFolder: openFolder)
+                             openFolder: openFolder, showGrid: showGrid)
                     .equatable()
                 Divider()
                 list
@@ -183,17 +189,35 @@ struct FolderSidebar: View, Equatable {
             .keyboardShortcut("e", modifiers: [.command, .shift])
             .disabled(browser.batch != nil)
         Divider()
+        Button("Duplicate") { act(on: url) { duplicate(targets(of: url)) } }
+            .keyboardShortcut("d", modifiers: .command)
+        let doomed = targets(of: url).filter(\.isDuplicate)
+        if !doomed.isEmpty {
+            Button(doomed.count == 1 ? "Delete Duplicate…" : "Delete \(doomed.count) Duplicates…") {
+                deleteDuplicates(doomed)
+            }
+        }
+        Divider()
         Button("Select All") { browser.selection = Set(browser.shown.map(\.url)) }
             .keyboardShortcut("a", modifiers: .command)
         Button("Show in Finder") {
-            let urls = browser.selection.contains(url) ? Array(browser.selection) : [url]
-            NSWorkspace.shared.activateFileViewerSelecting(urls)
+            // a duplicate is its file in Finder
+            var files: [URL] = []
+            for item in targets(of: url) where !files.contains(item.itemFile) { files.append(item.itemFile) }
+            NSWorkspace.shared.activateFileViewerSelecting(files)
         }
     }
 
     private func act(on url: URL, _ action: () -> Void) {
         if !browser.selection.contains(url) { browser.selection = [url] }
         action()
+    }
+
+    /// What a picture's menu acts on: the selection if it is in it, in the
+    /// sidebar's order, otherwise that picture alone.
+    private func targets(of url: URL) -> [URL] {
+        guard browser.selection.contains(url) else { return [url] }
+        return browser.items.map(\.url).filter { browser.selection.contains($0) }
     }
 
     @ViewBuilder
@@ -252,6 +276,7 @@ struct FolderHeader: View, Equatable {
     let order: FolderBrowser.Order
     let setOrder: (FolderBrowser.Order) -> Void
     let openFolder: () -> Void
+    let showGrid: () -> Void
 
     nonisolated static func == (a: FolderHeader, b: FolderHeader) -> Bool {
         MainActor.assumeIsolated {
@@ -267,6 +292,11 @@ struct FolderHeader: View, Equatable {
                 Text(folder.lastPathComponent).font(.panel(12, weight: .semibold)).lineLimit(1)
                     .truncationMode(.middle)
                 Spacer(minLength: 0)
+                Button(action: showGrid) {
+                    Image(systemName: "square.grid.2x2").font(.panel(12))
+                }
+                .buttonStyle(.borderless)
+                .help("The \(noun)s as a grid filling the window, to cull them (⌘G).")
                 Menu {
                     Button("Open Folder…", action: openFolder)
                     Button("Show in Finder") { NSWorkspace.shared.activateFileViewerSelecting([folder]) }
@@ -391,5 +421,24 @@ private struct SidebarTile: View {
         } else {
             shape.fill(.quaternary).padding(2)
         }
+    }
+}
+
+/// Asks before duplicates are deleted: their settings and flags go, the files
+/// and the files' other duplicates stay.
+enum DuplicatePanels {
+    @MainActor static func confirmDelete(_ urls: [URL], delete: ([URL]) -> Void) {
+        let doomed = urls.filter(\.isDuplicate)
+        guard !doomed.isEmpty else { return }
+        let alert = NSAlert()
+        alert.messageText = doomed.count == 1 ? "Delete the duplicate \(doomed[0].itemName)?"
+                                              : "Delete \(doomed.count) duplicates?"
+        alert.informativeText = doomed.count == 1
+            ? "Its settings and its flag go. The file stays, with its own settings and any other duplicates."
+            : "Their settings and flags go. The files stay, with their own settings and any other duplicates."
+        alert.addButton(withTitle: "Delete")
+        alert.addButton(withTitle: "Cancel")
+        alert.buttons.first?.hasDestructiveAction = true
+        if alert.runModal() == .alertFirstButtonReturn { delete(doomed) }
     }
 }

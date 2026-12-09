@@ -491,6 +491,25 @@ func clipFolders() async throws {
     check(made == expected, "each with its own look, the one never opened with the look on screen: \(made)")
     let tracks = (try? await AVURLAsset(url: out.appendingPathComponent(expected[0])).loadTracks(withMediaType: .video)) ?? []
     check(tracks.count == 1, "a clip that plays")
+
+    print("duplicates of a clip")
+    let fileB = FolderBrowser.canonical(b), b2 = FolderBrowser.canonical(b).duplicate(2)
+    m2.open(b)
+    _ = await settled(m2)
+    m2.duplicate()
+    check(await settled(m2) && m2.item == b2 && m2.clip?.url == fileB
+              && m2.browser.items.map(\.name) == ["A.mov", "B.mov", "B.mov 2", "C.mov", "D.mov"]
+              && m2.look.recipe.filmStock == "kodak_vision3_250d",
+          "Duplicate lists B.mov 2 after B.mov, playing B.mov, with its look: \(m2.browser.items.map(\.name))")
+    m2.selectFilm("kodak_vision3_50d")
+    await written(m2)
+    check(m2.library.record(for: b2)?.look?.recipe.filmStock == "kodak_vision3_50d"
+              && m2.library.record(for: fileB)?.look?.recipe.filmStock == "kodak_vision3_250d",
+          "a look of its own, the clip's own staying as it was")
+    m2.deleteDuplicates([b2])
+    check(await settled(m2) && m2.item == fileB && !m2.browser.items.map(\.name).contains("B.mov 2")
+              && m2.look.recipe.filmStock == "kodak_vision3_250d",
+          "deleted, its clip comes back on screen with its own look")
 }
 
 /// The sidebar's picture of a clip with a look of its own: its frame graded

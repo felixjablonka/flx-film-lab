@@ -160,6 +160,10 @@ public:
     // The copied grade on every clip selected but the rejects, each keeping
     // how its own footage is read, with the paste a step of its own history.
     void pasteLookToSelected();
+    // Duplicates of clips (Duplicates.h), as Document's of pictures: a look,
+    // a flag and a history of their own; the clip on screen's opens.
+    void duplicate(std::vector<QString> paths = {});
+    void deleteDuplicates(const std::vector<QString> &paths);
     // Every clip selected but the rejects written into `folder`, one after
     // another, as Export writes the one on screen; a clip never opened gets
     // the look on screen, metered for itself.

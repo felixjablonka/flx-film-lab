@@ -1,4 +1,5 @@
 #include "FolderSidebar.h"
+#include "Duplicates.h"
 #include "Icons.h"
 
 #include "Theme.h"
@@ -254,7 +255,7 @@ private:
         const double end = hovered ? l.pick.left() - 4 * s : flagged ? l.flag.left() - 6 * s : right;
         const double room = end - left - (own ? 8 * s : 0);
         const QFontMetricsF metrics(m_font);
-        l.elided = metrics.elidedText(QFileInfo(path).fileName(), Qt::ElideMiddle, std::max(0.0, room));
+        l.elided = metrics.elidedText(duplicates::name(path), Qt::ElideMiddle, std::max(0.0, room));
         const double textWidth = metrics.horizontalAdvance(l.elided);
         l.name = QRectF(left, row.top(), std::max(0.0, room), row.height());
         l.dot = QRectF(left + textWidth + 4 * s, row.center().y() - 2 * s, 4 * s, 4 * s);
@@ -543,6 +544,19 @@ QWidget *FolderSidebar::buildHeader()
     m_menu->addAction(QStringLiteral("Show in Explorer"), this, [this] { showInExplorer(m_browser.folder()); });
     m_menu->addSeparator();
     addSortMenu(m_menu, QStringLiteral("Sort By"), m_browser);
+    auto *gridButton = new QToolButton;
+    gridButton->setIcon(icons::icon(icons::Icon::Grid));
+    gridButton->setIconSize(QSize(theme::px(16), theme::px(16)));
+    gridButton->setAutoRaise(true);
+    gridButton->setCursor(Qt::PointingHandCursor);
+    gridButton->setStyleSheet(QStringLiteral("QToolButton { border: none; padding: %1px; border-radius: %2px; }"
+                                             "QToolButton:hover { background: #3a3a3a; }")
+                                  .arg(theme::px(2))
+                                  .arg(theme::px(5)));
+    gridButton->setToolTip(QStringLiteral("The %1s as a grid filling the window, to cull them (Ctrl+G).")
+                               .arg(m_browser.noun()));
+    connect(gridButton, &QToolButton::clicked, this, &FolderSidebar::gridRequested);
+    row->addWidget(gridButton);
     m_menuButton = new QToolButton;
     m_menuButton->setIcon(icons::icon(icons::Icon::More));
     m_menuButton->setIconSize(QSize(theme::px(17), theme::px(17)));
@@ -797,9 +811,26 @@ void FolderSidebar::contextMenu(const QPoint &at)
           QKeySequence(Qt::CTRL | Qt::SHIFT | Qt::Key_E))
         ->setEnabled(!m_browser.batch());
     menu.addSeparator();
+    // the selection the menu acts on, in the sidebar's order
+    std::vector<QString> targets, doomed;
+    for (const FolderBrowser::Item &item : m_browser.items())
+        if (m_browser.selection().count(item.path)) {
+            targets.push_back(item.path);
+            if (duplicates::isDuplicate(item.path))
+                doomed.push_back(item.path);
+        }
+    keyed(menu.addAction(QStringLiteral("Duplicate"), this, [this, targets] { emit duplicateRequested(targets); }),
+          QKeySequence(Qt::CTRL | Qt::Key_D));
+    if (!doomed.empty())
+        menu.addAction(doomed.size() == 1 ? QStringLiteral("Delete Duplicate…")
+                                          : QStringLiteral("Delete %1 Duplicates…").arg(doomed.size()),
+                       this, [this, doomed] { emit deleteDuplicatesRequested(doomed); });
+    menu.addSeparator();
     keyed(menu.addAction(QStringLiteral("Select All"), this, [this] { m_list->selectAll(); }),
           QKeySequence(Qt::CTRL | Qt::Key_A));
-    menu.addAction(QStringLiteral("Show in Explorer"), this, [this, path] { showInExplorer(path); });
+    // a duplicate is its file in Explorer
+    menu.addAction(QStringLiteral("Show in Explorer"), this,
+                   [this, path] { showInExplorer(duplicates::file(path)); });
     menu.exec(m_list->viewport()->mapToGlobal(at));
 }
 

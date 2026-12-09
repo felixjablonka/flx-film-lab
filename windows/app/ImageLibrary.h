@@ -48,6 +48,9 @@ public:
         std::optional<Look> edits;          // a picture's settings of its own
         std::optional<MotionLook> look;     // a clip's grade, without how files are written
         QString app;                        // what wrote it: "FLX Film Lab 1.6.0"
+        // A duplicate deleted (Duplicates.h): its record stays, so a sidecar
+        // or library record written before cannot bring it back.
+        bool removed = false;
         bool operator==(const Record &) const = default;
     };
 
@@ -56,7 +59,10 @@ public:
     ~ImageLibrary() override;
 
     static QString standardDirectory();
-    static QString sidecarPath(const QString &file) { return file + QStringLiteral(".flx"); }
+    // The file beside an item that holds its record: DSC_0871.NEF.flx, and for
+    // its duplicate 2 DSC_0871.NEF.2.flx, which versions before duplicates do
+    // not read, and so never write over.
+    static QString sidecarPath(const QString &item);
     // The Save Settings Beside Images preference's key in the app's settings.
     static constexpr const char *sidecarsKey = "saveSidecars";
 
@@ -65,15 +71,19 @@ public:
     bool savesSidecars() const;
     void setSavesSidecars(bool on);
 
-    // The records of `folder`'s files, `files` with their sizes, taking in
-    // the sidecars beside them where they are newer.
+    // The records of `folder`'s files, `files` with their sizes, and of their
+    // duplicates, deleted ones too (Record::removed), taking in the sidecars
+    // beside them where they are newer.
     std::map<QString, Record> load(const QString &folder, const std::vector<std::pair<QString, qint64>> &files);
-    // The record of one picture or clip, from its folder as read.
-    std::optional<Record> record(const QString &file);
+    // The record of one picture or clip, or one duplicate, from its folder as read.
+    std::optional<Record> record(const QString &item);
+    // The number the next duplicate of `file` takes: one past every number
+    // its duplicates have had, deleted ones too, so a name is never used twice.
+    int nextDuplicateNumber(const QString &file);
 
     // Change one record. It is written to the library once changes settle,
     // and to its sidecar at once when sidecars are on.
-    void update(const QString &file, const std::function<void(Record &)> &change);
+    void update(const QString &item, const std::function<void(Record &)> &change);
     // Write every folder changed since the last save; `wait` returns once
     // they are on disk (quitting, the tests).
     void save(bool wait = false);
@@ -92,7 +102,7 @@ public:
 private:
     struct Folder {
         QString path;
-        std::map<QString, Record> records;      // by file name
+        std::map<QString, Record> records;      // by file name, a duplicate's "DSC_0871.NEF#2"
         std::map<QString, qint64> sizes;
     };
 
@@ -101,7 +111,7 @@ private:
     std::optional<Folder> readFolderFile(const QString &key) const;
     std::optional<Folder> relocated(const QString &key, const std::vector<std::pair<QString, qint64>> &files);
     void scheduleSave();
-    void writeSidecar(const Record &record, const QString &file);
+    void writeSidecar(const Record &record, const QString &item);
     // `work` on the writer's thread, in order
     void write(std::function<void()> work, bool wait = false);
 

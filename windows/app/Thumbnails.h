@@ -31,12 +31,15 @@ class ThumbnailStore : public QObject
 {
     Q_OBJECT
 public:
+    // The sidebar's long side; the grid's store asks for larger (`side`).
     static constexpr int size = 256;
 
-    ThumbnailStore(FolderBrowser::Kind kind, const AppData &data, QObject *parent = nullptr);
+    ThumbnailStore(FolderBrowser::Kind kind, const AppData &data, int side = size, QObject *parent = nullptr);
     ~ThumbnailStore() override;
 
     FolderBrowser::Kind kind() const { return m_kind; }
+    // The long side of this store's pictures, px.
+    int side() const { return m_side; }
     // The picture of `path`, null while there is none yet.
     QImage image(const QString &path) const;
     // The same as the screen is given it: the monitor's colour where it has a
@@ -45,12 +48,13 @@ public:
     int count() const { return int(m_images.size()); }
 
     // Show `path`'s picture: its print, when it has settings of its own
-    // (`edits`), otherwise the camera's preview.
-    void request(const QString &path, const std::optional<Look> &edits);
+    // (`edits`), otherwise the camera's preview; until its print is made,
+    // `interim` if given (the sidebar's smaller one, for the grid).
+    void request(const QString &path, const std::optional<Look> &edits, const QImage &interim = {});
     // Show a clip's frame: graded with its own look, if it has one, made in
     // the background and cached as a picture's print is; the frame as a
     // player shows it meanwhile, and for a clip with no look of its own.
-    void requestClip(const QString &path, const std::optional<MotionLook> &grade);
+    void requestClip(const QString &path, const std::optional<MotionLook> &grade, const QImage &interim = {});
     // The print on screen, shrunk, for the picture it is of: no render of
     // its own. Kept in the disk cache too.
     void setPrint(const QImage &image, const QString &path, const Look &edits);
@@ -64,14 +68,15 @@ public:
     int limit = 400;
 
     // The key of a print: the file as it is on disk, the settings it is
-    // printed with, and the app that prints it.
-    static QString printKey(const QString &path, const Look &edits);
-    static QString printKey(const QString &path, const MotionLook &grade);
+    // printed with, and the app that prints it; one folder an item and a
+    // size, so neither a duplicate's nor the grid's print clears another's.
+    static QString printKey(const QString &path, const Look &edits, int side = size);
+    static QString printKey(const QString &path, const MotionLook &grade, int side = size);
     // `image` at `size` px on its long side.
     static QImage shrink(const QImage &image, int size = ThumbnailStore::size);
     // The camera's own preview of a file, from its embedded JPEG where it has
     // one, upright; a picture already rendered, read small.
-    static QImage cameraPreview(const QString &path);
+    static QImage cameraPreview(const QString &path, int want = size);
     static QString cacheDirectory();
     // Where the tests keep their prints instead.
     static inline QString cacheDirectoryOverride;
@@ -91,6 +96,7 @@ private:
 
     FolderBrowser::Kind m_kind;
     AppData m_data;
+    int m_side;
     std::map<QString, QImage> m_images;
     // converted for the screen, by the DisplayColour generation they were made for
     mutable std::map<QString, std::pair<int, QImage>> m_shown;
@@ -100,6 +106,8 @@ private:
     std::map<QString, int> m_lastUsed;
     int m_clock = 0;
     std::set<QString> m_printing;
+    // what forgetAll has let go: a preview read before it lands nowhere
+    int m_round = 0;
     QThreadPool m_previews;
     std::unique_ptr<ThumbnailWorker> m_worker;
 };

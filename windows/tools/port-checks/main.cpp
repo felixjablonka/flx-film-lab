@@ -18,6 +18,7 @@
 
 #include "../../app/EditHistory.h"
 #include "../../app/EditNames.h"
+#include "Duplicates.h"
 #include "AppSettings.h"
 #include "ImageLibrary.h"
 #include "Filters.h"
@@ -607,6 +608,77 @@ void undoChecks()
 // reads here with everything in it, what is written here reads back after a
 // relaunch, of a library record and a sidecar the newer counts, and a folder
 // moved is found again by its files' names and sizes.
+// Duplicates (Duplicates.h, the Mac's Duplicates.swift): an item's path with
+// its number, its record "A.NEF#2" and its sidecar A.NEF.2.flx; found from
+// the sidecars the Mac writes, a deleted one ("removed") too; a number never
+// taken twice; written as the Mac writes them.
+void duplicateChecks()
+{
+    using Flag = ImageLibrary::Flag;
+    std::printf("duplicates\n");
+    const QString a = QStringLiteral("C:/Photos/Roll #1/A.NEF"), a2 = duplicates::of(a, 2);
+    check(a2 == QStringLiteral("C:/Photos/Roll #1/A.NEF#2") && duplicates::number(a2) == 2 && duplicates::file(a2) == a
+              && duplicates::name(a2) == QStringLiteral("A.NEF 2") && duplicates::recordName(a2) == QStringLiteral("A.NEF#2")
+              && duplicates::exportStem(a2) == QStringLiteral("A-2") && duplicates::of(a2, 3) == a + QStringLiteral("#3")
+              && ImageLibrary::sidecarPath(a2) == QStringLiteral("C:/Photos/Roll #1/A.NEF.2.flx")
+              && ImageLibrary::sidecarPath(a) == QStringLiteral("C:/Photos/Roll #1/A.NEF.flx"),
+          "a duplicate is its file's path and number: named A.NEF 2, kept as A.NEF#2 and in A.NEF.2.flx, exported as A-2");
+    check(!duplicates::isDuplicate(a) && duplicates::number(QStringLiteral("C:/Photos/Roll #2")) == 0
+              && duplicates::number(QStringLiteral("C:/Photos/Roll #2/A.NEF")) == 0
+              && duplicates::number(QStringLiteral("C:/x/A.NEF#1")) == 0 && duplicates::number(QStringLiteral("C:/x/A.NEF#2x")) == 0
+              && duplicates::number(QStringLiteral("C:/x/Roll #2.NEF")) == 0 && duplicates::file(QStringLiteral("Roll #2.NEF")) == QStringLiteral("Roll #2.NEF"),
+          "a '#' in a folder's or a file's own name, or not followed by a number of 2 or more, is no duplicate");
+
+    const QString fixtures = QStringLiteral(FLX_SOURCE_DIR "/tools/port-checks/fixtures");
+    QTemporaryDir scratch;
+    const QString folder = scratch.filePath(QStringLiteral("Roll"));
+    QDir().mkpath(folder);
+    const QString file = QDir(folder).filePath(QStringLiteral("A.NEF"));
+    QFile raw(file);
+    raw.open(QIODevice::WriteOnly);
+    raw.write(QByteArray(100, 'x'));
+    raw.close();
+    // the Mac's own sidecar as duplicate 2's, and a deleted duplicate 3 as the Mac writes it
+    QFile::copy(fixtures + QStringLiteral("/mac-picture.NEF.flx"), QDir(folder).filePath(QStringLiteral("A.NEF.2.flx")));
+    QFile mac(fixtures + QStringLiteral("/mac-picture.NEF.flx"));
+    mac.open(QIODevice::ReadOnly);
+    QJsonObject deleted = QJsonDocument::fromJson(mac.readAll()).object();
+    deleted.insert(QStringLiteral("removed"), true);
+    deleted.remove(QStringLiteral("edits"));
+    deleted.remove(QStringLiteral("flag"));
+    QFile three(QDir(folder).filePath(QStringLiteral("A.NEF.3.flx")));
+    three.open(QIODevice::WriteOnly);
+    three.write(QJsonDocument(deleted).toJson());
+    three.close();
+    const QString canonicalFile = QFileInfo(file).canonicalFilePath();
+    ImageLibrary library(scratch.filePath(QStringLiteral("library")));
+    const auto records = library.load(folder, {{canonicalFile, 100}});
+    const QString found2 = duplicates::of(canonicalFile, 2), found3 = duplicates::of(canonicalFile, 3);
+    const bool two = records.count(found2) && records.at(found2).flag == Flag::Pick && records.at(found2).edits
+        && records.at(found2).edits->recipe.filmStock == "kodak_ektar_100" && !records.at(found2).removed;
+    const bool deletedThree = records.count(found3) && records.at(found3).removed;
+    check(two && deletedThree && library.nextDuplicateNumber(canonicalFile) == 4,
+          "the Mac's duplicates found from their sidecars, the deleted one kept as deleted, the next number 4");
+
+    appSettings().setValue(ImageLibrary::sidecarsKey, true);
+    library.saveDelayMs = 0;
+    library.update(duplicates::of(canonicalFile, 4), [](ImageLibrary::Record &r) { r.flag = Flag::Reject; });
+    library.update(found2, [](ImageLibrary::Record &r) {
+        r.removed = true;
+        r.edits.reset();
+        r.flag.reset();
+    });
+    library.finishWriting();
+    appSettings().setValue(ImageLibrary::sidecarsKey, false);
+    const auto four = ImageLibrary::readSidecar(QDir(folder).filePath(QStringLiteral("A.NEF.4.flx")));
+    QFile written(QDir(folder).filePath(QStringLiteral("A.NEF.2.flx")));
+    written.open(QIODevice::ReadOnly);
+    const QJsonObject removed = QJsonDocument::fromJson(written.readAll()).object();
+    check(four && four->flag == Flag::Reject && removed.value(QStringLiteral("removed")).toBool()
+              && !removed.contains(QStringLiteral("edits")) && !QFileInfo::exists(QDir(folder).filePath(QStringLiteral("A.NEF#4.flx"))),
+          "written beside the file as the Mac writes them: A.NEF.4.flx, and \"removed\": true for one deleted");
+}
+
 void libraryChecks()
 {
     using Flag = ImageLibrary::Flag;
@@ -990,6 +1062,7 @@ int main(int argc, char **argv)
         compressionChecks();
         undoChecks();
         libraryChecks();
+        duplicateChecks();
         resamplerChecks();
         decoderDetailChecks();
     } catch (const std::exception &e) {

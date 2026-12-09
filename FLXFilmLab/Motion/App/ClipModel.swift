@@ -27,6 +27,13 @@ final class ClipModel: ObservableObject {
         }
     }
     @Published private(set) var clip: ClipInfo?
+    /// The clip on screen as the sidebar lists it: its file, or a duplicate of
+    /// it (Duplicates.swift), each with a look, a flag and a history of its
+    /// own. `clip` is the file, read and written as it is.
+    @Published private(set) var item: URL?
+    /// The folder's clips as a grid filling the window (FolderGrid, View >
+    /// Grid): the player's and the inspector's place while it shows.
+    @Published var showsGrid = false
     @Published private(set) var isOpening = false
     @Published private(set) var status = "Open a log clip to begin"
     @Published var errorMessage: String?
@@ -225,7 +232,7 @@ final class ClipModel: ObservableObject {
         if look.input != old.input {
             reading = frame.flatMap { try? FramePipeline.reading(of: $0, settings: readingSettings) }
         }
-        if let clip { edits[clip.url] = look }
+        if let item { edits[item] = look }
         if let data = try? JSONEncoder().encode(look) {
             UserDefaults.standard.set(data, forKey: Self.lookDefaultsKey)
         }
@@ -381,19 +388,21 @@ final class ClipModel: ObservableObject {
         Task {
             defer { isOpening = false }
             do {
-                let info = try await ClipInfo.load(url)
-                if clip?.url != url {
+                // a duplicate plays its file
+                let info = try await ClipInfo.load(url.itemFile)
+                if item != url {
                     recordCurrent()
                     // What was done before the first clip came is not any clip's.
                     let steps = history.swap(for: histories.removeValue(forKey: url) ?? .init())
-                    if let clip { histories[clip.url] = steps }
+                    if let item { histories[item] = steps }
                 }
-                if let clip { edits[clip.url] = look }
+                if let item { edits[item] = look }
                 // Its look, chosen while the clip on screen is still the one
                 // before, then the clip: assigning the look files it under the
                 // clip on screen, which has to be the new one by then.
                 var next = lookToOpen(url)
                 clip = info
+                item = url
                 // How files are written is a preference, not part of a grade.
                 next.export = look.export
                 if openedWith[url] == nil { openedWith[url] = Self.grade(next) }
@@ -414,7 +423,7 @@ final class ClipModel: ObservableObject {
                 }
             } catch {
                 errorMessage = error.localizedDescription
-                browser.current = clip?.url
+                browser.current = item
             }
         }
     }
@@ -422,7 +431,7 @@ final class ClipModel: ObservableObject {
     /// The look a clip opens with: its own from this session, or kept from
     /// another, or the look on screen with exposure, tone and colour fresh.
     private func lookToOpen(_ url: URL) -> MotionLook {
-        if url == clip?.url { return look }
+        if url == item { return look }
         if let own = edits[url] { return own }
         if let kept = library.record(for: url)?.look { return kept.upgraded() }
         return look.carryingLook()
@@ -440,7 +449,7 @@ final class ClipModel: ObservableObject {
             status = "No clips in \(folder.lastPathComponent)"
             return
         }
-        if let current = clip?.url, browser.items.contains(where: { $0.url == current }) {
+        if let current = item, browser.items.contains(where: { $0.url == current }) {
             browser.selection = [current]
             return
         }
@@ -449,7 +458,7 @@ final class ClipModel: ObservableObject {
     }
 
     private func showFolder(of url: URL) {
-        let folder = url.deletingLastPathComponent()
+        let folder = url.itemFolder
         if browser.folder?.standardizedFileURL != folder.standardizedFileURL { list(folder) }
         if !browser.selection.contains(url) { browser.selection = [url] }
     }
@@ -473,7 +482,7 @@ final class ClipModel: ObservableObject {
     private func recordCurrent() {
         recordTask?.cancel()
         recordTask = nil
-        guard let url = clip?.url else { return }
+        guard let url = item else { return }
         let grade = Self.grade(look)
         if let kept = library.record(for: url)?.look {
             guard kept.upgraded() != grade else { return }
@@ -489,14 +498,14 @@ final class ClipModel: ObservableObject {
     /// one that would open with the look on screen.
     private func ownGrade(_ url: URL) -> MotionLook? {
         guard browser.edited.contains(url) else { return nil }
-        if url == clip?.url { return Self.grade(look) }
+        if url == item { return Self.grade(look) }
         return (edits[url] ?? library.record(for: url)?.look?.upgraded()).map(Self.grade)
     }
 
     /// Flag the selection, or the clip on screen when nothing is selected.
     func flagSelection(_ flag: ImageLibrary.Flag?) {
         var targets = browser.items.map(\.url).filter { browser.selection.contains($0) }
-        if targets.isEmpty, let current = clip?.url { targets = [current] }
+        if targets.isEmpty, let current = item { targets = [current] }
         self.flag(flag, for: targets)
     }
 
@@ -510,8 +519,8 @@ final class ClipModel: ObservableObject {
 
     /// Step to the clip `offset` places along the sidebar.
     func showNeighbour(_ offset: Int) {
-        guard let from = clip?.url ?? browser.shown.first?.url,
-              let next = browser.neighbour(of: from, offset: offset), next != clip?.url else { return }
+        guard let from = item ?? browser.shown.first?.url,
+              let next = browser.neighbour(of: from, offset: offset), next != item else { return }
         browser.selection = [next]
         open(next)
     }
@@ -522,8 +531,8 @@ final class ClipModel: ObservableObject {
 
     /// Copy the grade of the clip on screen, to paste onto others.
     func copyLook() {
-        guard let clip else { return }
-        copiedLook = (Self.grade(look), clip.url.lastPathComponent)
+        guard clip != nil, let item else { return }
+        copiedLook = (Self.grade(look), item.itemName)
     }
 
     /// The copied grade on the clip on screen, which keeps how its own footage
@@ -539,7 +548,7 @@ final class ClipModel: ObservableObject {
         guard let copied = copiedLook?.grade else { return }
         var changed: [(url: URL, grade: MotionLook)] = []
         for url in browser.selectedForBatch {
-            if url == clip?.url {
+            if url == item {
                 pasteLook()
                 continue
             }
@@ -555,6 +564,65 @@ final class ClipModel: ObservableObject {
             changed.append((url, Self.grade(pasted)))
         }
         browser.thumbnails.refreshClips(changed)
+    }
+
+    // MARK: Duplicates
+
+    /// Duplicate `urls`, or the clip on screen: for each, a new entry of the
+    /// same clip right after it and its other duplicates, the next number
+    /// naming it, with its look and its flag as they are now. The clip on
+    /// screen's duplicate opens.
+    func duplicate(_ urls: [URL]? = nil) {
+        let targets = urls ?? item.map { [$0] } ?? []
+        guard !targets.isEmpty else { return }
+        recordCurrent()
+        var opening: URL?
+        for url in targets {
+            let copy = url.duplicate(library.nextDuplicateNumber(of: url.itemFile))
+            let grade: MotionLook?
+            if url == item {
+                grade = Self.grade(look)
+            } else {
+                grade = edits[url].map(Self.grade) ?? library.record(for: url)?.look?.upgraded()
+            }
+            let flag = browser.flags[url]
+            library.update(copy) { record in
+                record.look = grade
+                record.flag = flag
+                record.removed = nil
+            }
+            browser.add(duplicate: copy, flag: flag, edited: grade != nil)
+            if url == item { opening = copy }
+        }
+        if let opening {
+            browser.selection = [opening]
+            open(opening)
+        }
+    }
+
+    /// Delete duplicates, never a clip: their looks, flags and histories go,
+    /// kept in the library as deleted so no sidecar brings them back. A
+    /// duplicate on screen gives way to its clip.
+    func deleteDuplicates(_ urls: [URL]) {
+        let doomed = Set(urls.filter(\.isDuplicate))
+        guard !doomed.isEmpty else { return }
+        if let current = item, doomed.contains(current) {
+            recordTask?.cancel()
+            recordTask = nil
+            browser.selection = [current.itemFile]
+            open(current.itemFile)
+        }
+        for url in doomed {
+            library.update(url) { record in
+                record.removed = true
+                record.look = nil
+                record.flag = nil
+            }
+            edits[url] = nil
+            histories[url] = nil
+            openedWith[url] = nil
+        }
+        browser.remove(duplicates: doomed)
     }
 
     private func pasting(_ grade: MotionLook, onto target: MotionLook) -> MotionLook {
@@ -583,7 +651,7 @@ final class ClipModel: ObservableObject {
             clipLook.export = onScreen.export
             let film = (try? PackLibrary.shared.pack(clipLook.recipe.filmStock))?.name ?? clipLook.recipe.filmStock
             let short = ["Kodak ", "Fujifilm ", "Ilford "].reduce(film) { $0.replacingOccurrences(of: $1, with: "") }
-            let stem = url.deletingPathExtension().lastPathComponent + " " + short
+            let stem = url.exportStem + " " + short
             var name = stem + ".mov"
             var n = 2
             while taken.contains(name.lowercased())
@@ -596,22 +664,22 @@ final class ClipModel: ObservableObject {
         }
         let cancel = BatchCancel()
         batchCancel = cancel
-        browser.batch = .init(done: 0, total: jobs.count, current: jobs[0].url.lastPathComponent, folder: folder)
+        browser.batch = .init(done: 0, total: jobs.count, current: jobs[0].url.itemName, folder: folder)
         exportProgress = 0
         Task {
             var failures: [String] = []
             for (i, job) in jobs.enumerated() {
                 if cancel.isCancelled { break }
                 browser.batch?.done = i
-                browser.batch?.current = job.url.lastPathComponent
-                status = "Exporting \(i + 1) of \(jobs.count): \(job.url.lastPathComponent)"
+                browser.batch?.current = job.url.itemName
+                status = "Exporting \(i + 1) of \(jobs.count): \(job.url.itemName)"
                 exportProgress = 0
                 do {
-                    try await exportClip(job.url, look: job.look, to: job.target, cancel: cancel)
+                    try await exportClip(job.url.itemFile, look: job.look, to: job.target, cancel: cancel)
                 } catch ClipExporter.ExportError.cancelled {
                     break
                 } catch {
-                    failures.append("\(job.url.lastPathComponent): \(error.localizedDescription)")
+                    failures.append("\(job.url.itemName): \(error.localizedDescription)")
                 }
             }
             let done = browser.batch?.done ?? 0
@@ -702,7 +770,7 @@ final class ClipModel: ObservableObject {
     }
 
     var suggestedExportName: String {
-        let stem = clip?.url.deletingPathExtension().lastPathComponent ?? "FLX Film Lab"
+        let stem = item?.exportStem ?? "FLX Film Lab"
         let film = ["Kodak ", "Fujifilm ", "Ilford "].reduce(filmName) { $0.replacingOccurrences(of: $1, with: "") }
         return "\(stem) \(film).mov"
     }

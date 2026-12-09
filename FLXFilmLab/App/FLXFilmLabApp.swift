@@ -72,6 +72,19 @@ struct FLXFilmLabApp: App {
                     }
                 }
                 .keyboardShortcut("e", modifiers: [.command, .shift])
+                Divider()
+                // a second edit of the picture or clip on screen, no second file
+                Button("Duplicate") {
+                    if mode.wrappedValue == .motion { motion.duplicate() } else { stills.duplicate() }
+                }
+                .keyboardShortcut("d", modifiers: .command)
+                Button("Delete Duplicate…") {
+                    let current = mode.wrappedValue == .motion ? motion.item : stills.fileURL
+                    guard let current, current.isDuplicate else { return }
+                    DuplicatePanels.confirmDelete([current]) { urls in
+                        if mode.wrappedValue == .motion { motion.deleteDuplicates(urls) } else { stills.deleteDuplicates(urls) }
+                    }
+                }
             }
             UndoCommands(stills: stills.history, motion: motion.history, mode: mode.wrappedValue)
             CommandGroup(after: .toolbar) {
@@ -99,12 +112,19 @@ struct FLXFilmLabApp: App {
                     if mode.wrappedValue == .motion { motion.showNeighbour(1) } else { stills.showNeighbour(1) }
                 }
                 .keyboardShortcut(.downArrow, modifiers: .command)
+                // the folder filling the window, to cull it, and back
+                Button("Grid") {
+                    if mode.wrappedValue == .motion { motion.showsGrid.toggle() } else { stills.showsGrid.toggle() }
+                }
+                .keyboardShortcut("g", modifiers: .command)
                 Picker("Sort Folder By", selection: $folderOrderRaw) {
                     ForEach(FolderBrowser.Order.allCases) { Text($0.title).tag($0.rawValue) }
                 }
                 Divider()
             }
             CommandGroup(after: .appInfo) {
+                Button("Check for Updates…") { UpdateCheck.shared.checkNow() }
+                Divider()
                 Link("agx-emulsion / spektrafilm", destination: URL(string: "https://github.com/andreavolpato/spektrafilm")!)
                 Link("NegPy", destination: URL(string: "https://github.com/marcinz606/NegPy")!)
             }
@@ -113,6 +133,14 @@ struct FLXFilmLabApp: App {
         Settings {
             SettingsView(stills: stills, library: Documents.library)
         }
+        // Check for Updates: opened when a check has something to say, never at
+        // launch or by window restoration
+        Window("Software Update", id: UpdateWindow.id) {
+            UpdateWindow(updates: UpdateCheck.shared)
+        }
+        .windowResizability(.contentSize)
+        .restorationBehavior(.disabled)
+        .defaultLaunchBehavior(.suppressed)
     }
 }
 
@@ -189,6 +217,7 @@ struct RootView: View {
             MotionContentView(model: motion).modifier(Half(shown: mode == .motion))
         }
         .toolbar { WindowToolbar(stills: stills, motion: motion, mode: $mode) }
+        .background(UpdateWindowOpener(updates: .shared))
         .onChange(of: mode) {
             // A clip keeps playing behind the stills half otherwise.
             if mode != .motion { motion.playback.pause() }
@@ -438,6 +467,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         self.mode = mode
         pending.forEach(open)
         pending = []
+        // a week after the last check, a while after launch (Settings can turn it off)
+        UpdateCheck.shared.scheduleLaunchCheck()
     }
 
     @MainActor

@@ -1621,13 +1621,247 @@ func newPictures() async throws {
           "a default film no longer in the app falls back to Portra 400")
 }
 
+/// Duplicates (Duplicates.swift): a second edit of a picture, listed right
+/// after it, with settings, a flag and an undo history of its own and no
+/// second file; kept in the library and in a sidecar of its own; its export
+/// named apart; deleted, it stays deleted.
+@MainActor
+func duplicates() async throws {
+    print("duplicates")
+    let fm = FileManager.default
+    let dir = scratch.appendingPathComponent("duplicates/Roll")
+    try fm.createDirectory(at: dir, withIntermediateDirectories: true)
+    let files = ["A.tif", "B.tif"].map { dir.appendingPathComponent($0) }
+    for (i, url) in files.enumerated() {
+        try writeImage(url, width: 360 + 20 * i, height: 240, colour: (1.0, 1.0 - 0.05 * Float(i), 0.9))
+    }
+    let a = FolderBrowser.canonical(files[0]), b = FolderBrowser.canonical(files[1])
+    let a2 = a.duplicate(2), a3 = a.duplicate(3)
+    let suite = "flx-apptest-duplicates-\(getpid())"
+    let defaults = UserDefaults(suiteName: suite)!
+    defaults.removePersistentDomain(forName: suite)
+    defaults.set(true, forKey: ImageLibrary.sidecarsKey)
+    func model(_ library: String) -> DocumentModel {
+        let kept = ImageLibrary(directory: scratch.appendingPathComponent(library), defaults: defaults)
+        kept.saveDelay = .milliseconds(50)
+        return DocumentModel(presetStore: PresetStore(directory: scratch.appendingPathComponent("duplicates-presets")),
+                             defaults: defaults, library: kept)
+    }
+    func written(_ m: DocumentModel) async {
+        try? await Task.sleep(for: .milliseconds(1000))
+        m.library.save(wait: true)
+        m.library.finishWriting()
+    }
+    func names(_ m: DocumentModel) -> [String] { m.browser.items.map(\.name) }
+
+    check(a2.itemFile == a && a2.itemName == "A.tif 2" && a2.recordName == "A.tif#2" && a2.exportStem == "A-2"
+          && FolderBrowser.canonical(a2) == a2 && Duplicates.item(named: "A.tif#2", in: dir.standardizedFileURL) == a2
+          && ImageLibrary.sidecar(for: a2).lastPathComponent == "A.tif.2.flx" && !a.isDuplicate,
+          "a duplicate is its file's URL with its number: named A.tif 2, kept as A.tif#2 and in A.tif.2.flx, exported as A-2")
+
+    let m = model("duplicates-library")
+    m.openFolder(dir)
+    _ = await settle(m)
+    m.recipe.exposureEV = 0.5
+    _ = await settle(m)
+    m.flagSelection(.pick)
+    m.duplicate()
+    check(await settle(m) && m.fileURL == a2 && names(m) == ["A.tif", "A.tif 2", "B.tif"] && m.recipe.exposureEV == 0.5
+          && m.browser.flags[a2] == .pick && m.browser.selection == [a2] && m.history.undoName == nil,
+          "Duplicate lists A.tif 2 after A.tif with its settings and flag, and opens it: \(names(m))")
+    m.recipe.exposureEV = -0.5
+    _ = await settle(m)
+    m.flagSelection(nil)
+    await written(m)
+    check(m.library.record(for: a2)?.edits?.recipe.exposureEV == -0.5 && m.library.record(for: a)?.edits?.recipe.exposureEV == 0.5
+          && m.browser.flags[a] == .pick && m.browser.flags[a2] == nil,
+          "the duplicate keeps settings and a flag of its own, the file its own")
+    let sidecarA = ImageLibrary.readSidecar(dir.appendingPathComponent("A.tif.flx"))
+    let sidecarA2 = ImageLibrary.readSidecar(dir.appendingPathComponent("A.tif.2.flx"))
+    check(sidecarA?.edits?.recipe.exposureEV == 0.5 && sidecarA2?.edits?.recipe.exposureEV == -0.5,
+          "its settings in A.tif.2.flx beside A.tif.flx, which stays the file's")
+    m.open(url: a)
+    check(await settle(m) && m.fileURL == a && m.recipe.exposureEV == 0.5, "the file opens with its own settings")
+    m.showNeighbour(1)
+    check(await settle(m) && m.fileURL == a2 && m.recipe.exposureEV == -0.5 && m.history.undoName != nil,
+          "Next in Folder steps to the duplicate, its own history with it")
+    m.history.undo()
+    check(await settle(m) && m.recipe.exposureEV == 0.5, "its undo takes back its own step")
+    m.recipe.exposureEV = -0.5
+    _ = await settle(m)
+    m.duplicate()
+    check(await settle(m) && m.fileURL == a3 && names(m) == ["A.tif", "A.tif 2", "A.tif 3", "B.tif"]
+          && m.recipe.exposureEV == -0.5,
+          "a duplicate of a duplicate is A.tif 3, after it: \(names(m))")
+
+    let out = scratch.appendingPathComponent("duplicates-prints")
+    try fm.createDirectory(at: out, withIntermediateDirectories: true)
+    m.browser.selection = [a, a2, a3]
+    m.exportSelected(to: out, format: .jpeg, longEdge: 160)
+    check(await waitUntil(timeout: 60) { m.browser.batch == nil }, "a batch of the file and its duplicates finishes")
+    let made = ((try? fm.contentsOfDirectory(atPath: out.path)) ?? []).sorted()
+    check(made.count == 3 && made.filter { $0.hasPrefix("A_") }.count == 1 && made.filter { $0.hasPrefix("A-2_") }.count == 1
+          && made.filter { $0.hasPrefix("A-3_") }.count == 1,
+          "each printed apart, the duplicates' names numbered: \(made)")
+    await written(m)
+
+    let again = model("duplicates-library")
+    again.openFolder(dir)
+    _ = await settle(again)
+    check(names(again) == ["A.tif", "A.tif 2", "A.tif 3", "B.tif"]
+          && again.library.record(for: a3)?.edits?.recipe.exposureEV == -0.5,
+          "kept in the library: the next launch lists them again")
+    let fromSidecars = model("duplicates-library-elsewhere")
+    fromSidecars.openFolder(dir)
+    _ = await settle(fromSidecars)
+    check(names(fromSidecars) == ["A.tif", "A.tif 2", "A.tif 3", "B.tif"]
+          && fromSidecars.library.record(for: a2)?.edits?.recipe.exposureEV == -0.5,
+          "and found from their sidecars alone, as on another Mac: \(names(fromSidecars))")
+
+    m.deleteDuplicates([a2, b])
+    await written(m)
+    check(names(m) == ["A.tif", "A.tif 3", "B.tif"] && m.library.record(for: a2)?.removed == true
+          && ImageLibrary.readSidecar(dir.appendingPathComponent("A.tif.2.flx"))?.removed == true
+          && fm.fileExists(atPath: a.path) && fm.fileExists(atPath: b.path) && m.library.record(for: a)?.edits != nil,
+          "Delete Duplicate takes A.tif 2 alone, never a file: \(names(m))")
+    let afterDelete = model("duplicates-library-elsewhere-2")
+    afterDelete.openFolder(dir)
+    _ = await settle(afterDelete)
+    check(names(afterDelete) == ["A.tif", "A.tif 3", "B.tif"] && m.library.nextDuplicateNumber(of: a) == 4,
+          "deleted, it stays deleted, and its number is not taken again: \(names(afterDelete))")
+    m.open(url: a3)
+    _ = await settle(m)
+    m.deleteDuplicates([a3])
+    check(await settle(m) && m.fileURL == a && names(m) == ["A.tif", "B.tif"] && m.recipe.exposureEV == 0.5,
+          "a duplicate on screen deleted gives way to its file")
+    defaults.removePersistentDomain(forName: suite)
+}
+
+/// The grid's pictures (FolderGrid): a store of their own at 768 px, its
+/// prints kept apart from the sidebar's; an edited picture shows the
+/// sidebar's print at once while its own is made; all let go when the grid
+/// closes, the sidebar's staying.
+@MainActor
+func gridPictures() async throws {
+    print("the grid's pictures")
+    let fm = FileManager.default
+    let dir = scratch.appendingPathComponent("grid/Roll")
+    try fm.createDirectory(at: dir, withIntermediateDirectories: true)
+    let files = ["A.tif", "B.tif"].map { dir.appendingPathComponent($0) }
+    for (i, url) in files.enumerated() {
+        try writeImage(url, width: 1200, height: 800, colour: (1.0, 0.9 + 0.05 * Float(i), 0.8))
+    }
+    let suite = "flx-apptest-grid-\(getpid())"
+    let defaults = UserDefaults(suiteName: suite)!
+    defaults.removePersistentDomain(forName: suite)
+    let library = ImageLibrary(directory: scratch.appendingPathComponent("grid-library"), defaults: defaults)
+    library.saveDelay = .milliseconds(50)
+    let m = DocumentModel(presetStore: PresetStore(directory: scratch.appendingPathComponent("grid-presets")),
+                          defaults: defaults, library: library)
+    m.openFolder(dir)
+    _ = await settle(m)
+    m.recipe.exposureEV = 0.4
+    _ = await settle(m)
+    try? await Task.sleep(for: .milliseconds(1000))
+    let a = FolderBrowser.canonical(files[0]), b = FolderBrowser.canonical(files[1])
+    let browser = m.browser
+    check(browser.edited.contains(a) && browser.gridThumbnails.side == 768 && browser.thumbnails.side == 256,
+          "the grid's store makes 768 px pictures, the sidebar's 256")
+    browser.requestThumbnail(a)
+    check(await waitUntil(timeout: 60) { browser.thumbnails.images[a] != nil }, "the sidebar's print of the edited picture")
+    let small = browser.thumbnails.images[a]?.width ?? 0
+    browser.requestGridThumbnail(a)
+    check(browser.gridThumbnails.images[a]?.width == small && small > 0 && small <= 256,
+          "the grid shows it at once, \(small) px, while its own is made")
+    check(await waitUntil(timeout: 90) { (browser.gridThumbnails.images[a]?.width ?? 0) > 256 },
+          "then its own print, \(browser.gridThumbnails.images[a]?.width ?? 0) px")
+    browser.requestGridThumbnail(b)
+    check(await waitUntil(timeout: 30) { browser.gridThumbnails.images[b]?.width == 768 },
+          "a picture with no settings of its own: the file's own picture at 768 px")
+    let edits = DocumentModel.ImageEdits(recipe: m.recipe, whiteBalance: m.whiteBalance,
+                                         customTemperature: m.customTemperature, customTint: m.customTint)
+    check(ThumbnailStore.printKey(a, edits: edits, side: 768) != ThumbnailStore.printKey(a, edits: edits)
+              && ThumbnailStore.printKey(a, edits: edits, side: 768).split(separator: "/").first
+              != ThumbnailStore.printKey(a, edits: edits).split(separator: "/").first,
+          "its prints cached apart from the sidebar's, so neither clears the other's")
+    browser.closeGrid()
+    check(browser.gridThumbnails.images.isEmpty && browser.thumbnails.images[a] != nil,
+          "closing the grid lets its pictures go; the sidebar's stay")
+    defaults.removePersistentDomain(forName: suite)
+}
+
+/// Check for Updates without the network: GitHub's answer for releases/latest
+/// read (its disk image the download), versions compared number by number,
+/// a check due a week after the last, Skip This Version passed over by the
+/// automatic check only, and the notes' blocks.
+@MainActor func updateCheck() throws {
+    print("check for updates")
+    let answer = #"""
+    {"tag_name": "v2.10.0", "name": "FLX Film Lab 2.10.0", "draft": false, "prerelease": false,
+     "html_url": "https://github.com/felixjablonka/flx-film-lab/releases/tag/v2.10.0",
+     "body": "Version 2.10 adds things.\r\n\r\n### New\r\n- **A thing** that works.\r\n\r\n    xattr -cr app\r\n",
+     "assets": [{"name": "FLX.Film.Lab.2.10.0.Setup.exe", "browser_download_url": "https://example.invalid/setup.exe"},
+                {"name": "FLX.Film.Lab.dmg", "browser_download_url": "https://example.invalid/FLX.Film.Lab.dmg"},
+                {"name": "FLX.Film.Lab.dmg.sha256", "browser_download_url": "https://example.invalid/FLX.Film.Lab.dmg.sha256"}]}
+    """#
+    let release = try UpdateCheck.parse(Data(answer.utf8))
+    check(release.version == "2.10.0" && release.title == "FLX Film Lab 2.10.0"
+          && release.download?.lastPathComponent == "FLX.Film.Lab.dmg"
+          && release.page.absoluteString.hasSuffix("/releases/tag/v2.10.0"),
+          "GitHub's latest release read: its version, title, page and disk image (\(release.download?.lastPathComponent ?? "none"))")
+    check((try? UpdateCheck.parse(Data("{\"message\": \"Not Found\"}".utf8))) == nil,
+          "an answer that is not a release is refused")
+
+    let newer = UpdateCheck.isNewer("2.10.0", than: "2.9.1") && UpdateCheck.isNewer("v3.0.0", than: "2.99.99")
+    let notNewer = !UpdateCheck.isNewer("2.2.0", than: "2.2.0") && !UpdateCheck.isNewer("2.2", than: "2.2.0")
+        && !UpdateCheck.isNewer("2.1.9", than: "2.2.0")
+    check(newer && notNewer, "versions compared number by number: 2.10.0 after 2.9.1, 2.2 the same as 2.2.0")
+
+    let now = Date()
+    let day: TimeInterval = 24 * 60 * 60
+    let due = UpdateCheck.isDue(lastCheck: nil, now: now) && UpdateCheck.isDue(lastCheck: now - 7 * day, now: now)
+        && UpdateCheck.isDue(lastCheck: now + day, now: now)
+    check(due && !UpdateCheck.isDue(lastCheck: now - 6 * day, now: now),
+          "an automatic check is due a week after the last one, or never checked, not after six days")
+
+    let shownAutomatic = UpdateCheck.offer(release, current: "2.2.0", skipped: nil, manual: false)
+    let skippedAutomatic = UpdateCheck.offer(release, current: "2.2.0", skipped: "2.10.0", manual: false)
+    let skippedManual = UpdateCheck.offer(release, current: "2.2.0", skipped: "2.10.0", manual: true)
+    check(shownAutomatic == .newer(release, current: "2.2.0") && skippedAutomatic == nil
+          && skippedManual == .newer(release, current: "2.2.0"),
+          "a newer version is offered; once skipped, only a check asked for offers it")
+    check(UpdateCheck.offer(release, current: "2.10.0", skipped: nil, manual: false) == nil
+          && UpdateCheck.offer(release, current: "2.10.0", skipped: nil, manual: true) == .upToDate("2.10.0"),
+          "the newest version says nothing by itself, and so when asked")
+
+    let suite = "flx.updatecheck.test"
+    let prefs = UserDefaults(suiteName: suite)!
+    prefs.removePersistentDomain(forName: suite)
+    let updates = UpdateCheck(defaults: prefs)
+    updates.state = .newer(release, current: "2.2.0")
+    updates.skip(release)
+    check(updates.state == nil && prefs.string(forKey: UpdateCheck.skippedKey) == "2.10.0" && updates.automatic
+          && updates.lastCheck == nil,
+          "Skip This Version keeps the version and closes; checking is on until Settings turns it off")
+    prefs.set(false, forKey: UpdateCheck.automaticKey)
+    check(!updates.automatic, "and Settings turns it off")
+    prefs.removePersistentDomain(forName: suite)
+
+    let kinds = ReleaseNotesView.blocks(release.notes).map(\.kind)
+    check(kinds == [.paragraph, .heading, .bullet, .code],
+          "the notes in blocks: a paragraph, a heading, a bullet and code (\(kinds))")
+}
+
 ThumbnailStore.cacheDirectoryOverride = scratch.appendingPathComponent("thumbnails")
 filmMenu()
+try updateCheck()
 try rawOnlyListing()
 // the folder tests' pictures are TIFFs they write: listed as every image is
 FolderBrowser.listsEveryImage = true
 try await folderOrder()
 try await folders()
+try await duplicates()
+try await gridPictures()
 try await undoRedo()
 try await loupe()
 try await newPictures()

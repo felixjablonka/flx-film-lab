@@ -245,6 +245,15 @@ public:
     // Paste Settings puts them on the one on screen: each keeps its own masks,
     // gradients and crop, and has the paste as a step of its own history.
     void pasteSettingsToSelected();
+    // Duplicate `paths`, or the picture on screen (Duplicates.h): for each, a
+    // new entry of the same file right after it and its other duplicates, the
+    // next number naming it, with its settings and flag as they are now. The
+    // picture on screen's duplicate opens.
+    void duplicate(std::vector<QString> paths = {});
+    // Delete duplicates, never a file: their settings, flags and histories go,
+    // kept in the library as deleted so no sidecar brings them back. A
+    // duplicate on screen gives way to its file.
+    void deleteDuplicates(const std::vector<QString> &paths);
     // Every picture selected but the rejects printed at full size into
     // `folder`, one after another, each with its own settings, or, never
     // opened, the look on screen with its autos as opening it would give it,

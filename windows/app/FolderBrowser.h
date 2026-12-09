@@ -38,7 +38,7 @@ public:
     using Flag = ImageLibrary::Flag;
 
     struct Item {
-        QString path;           // canonical (FolderBrowser::canonical)
+        QString path;           // canonical (FolderBrowser::canonical); a duplicate's "...#2" (Duplicates.h)
         qint64 size = 0;
         QString name() const;
         bool operator==(const Item &) const = default;
@@ -86,6 +86,16 @@ public:
     QString pasteName = QStringLiteral("Paste Settings");
 
     ThumbnailStore &thumbnails() { return *m_thumbnails; }
+    // The grid's larger pictures (FolderGrid), 768 px on the long side, some
+    // 1.5 MB each: made when the grid first shows, at most 200 kept, let go
+    // when it closes or the folder changes.
+    ThumbnailStore &gridThumbnails();
+    static constexpr int gridSide = 768;
+    // A cell of the grid has come into view: its picture at the grid's size,
+    // the sidebar's meanwhile, so an edited picture shows its print at once.
+    void requestGridThumbnail(const QString &path);
+    // The grid has closed: its pictures go, and nothing more is read for it.
+    void closeGrid();
     // Where the flags and settings are kept.
     ImageLibrary *library = nullptr;
     // A picture's own settings, a clip's own grade, if it has one.
@@ -107,11 +117,17 @@ public:
     void show(const QString &folder, std::vector<Item> items, const std::map<QString, ImageLibrary::Record> &records);
     void setFlag(std::optional<Flag> flag, const QString &path);
     void markEdited(const QString &path);
+    // A duplicate just made (Duplicates.h): listed after its file and the
+    // file's other duplicates, with the flag and the settings it was given.
+    void addDuplicate(const QString &item, std::optional<Flag> flag, bool edited);
+    // Duplicates deleted: out of the list, the selection and the flags.
+    void removeDuplicates(const std::set<QString> &items);
 
     // One spelling for each file: absolute, cleaned, with its folders and
     // its name as the disk spells them, so the same picture reached from the
-    // sidebar, an Open dialog, Explorer or a drop compares equal.
-    static QString canonical(const QString &path);
+    // sidebar, an Open dialog, Explorer or a drop compares equal. A
+    // duplicate keeps its number after its file's spelling.
+    static QString canonical(const QString &item);
     // A folder's pictures (or its movies, for clips), by name as Explorer
     // sorts them: the RAW files the decoders read, not a JPEG or TIFF beside
     // them, none hidden; sidecars (.flx) are not pictures.
@@ -156,4 +172,6 @@ private:
     bool m_hasCopied = false;
     std::optional<Batch> m_batch;
     std::unique_ptr<ThumbnailStore> m_thumbnails;
+    std::unique_ptr<ThumbnailStore> m_gridThumbnails;
+    AppData m_data;
 };

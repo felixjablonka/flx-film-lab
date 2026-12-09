@@ -44,6 +44,7 @@ enum class Icon {
     Polygon,        // Dodge & Burn's: a shape of straight sides, its corners marked
     More,           // a menu of more: three dots in a circle
     UpDown,         // a menu button's: a chevron up over one down
+    Grid,           // the folder as a grid: four tiles in two rows
 };
 
 // The icon in the toolbar's inks: light, brighter while on (unless

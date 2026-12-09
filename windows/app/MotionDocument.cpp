@@ -1,4 +1,6 @@
 #include "MotionDocument.h"
+
+#include "Duplicates.h"
 #include "EditNames.h"
 
 #include "AppSettings.h"
@@ -328,7 +330,8 @@ void MotionDocument::open(const QString &given)
         QString error;
         std::optional<ClipInfo> info;
         try {
-            info = m_engine->open(path, id);
+            // a duplicate plays its file
+            info = m_engine->open(duplicates::file(path), id);
         } catch (const std::exception &e) {
             error = QString::fromStdString(e.what());
         }
@@ -502,7 +505,7 @@ void MotionDocument::meter()
     QThread *worker = QThread::create([self, generation, path, settings, f] {
         std::optional<double> highlight;
         try {
-            highlight = clipHighlight(path.toStdString(), settings, f);
+            highlight = clipHighlight(duplicates::file(path).toStdString(), settings, f);
         } catch (const std::exception &) {
         }
         QMetaObject::invokeMethod(qApp, [self, generation, path, settings, highlight] {
@@ -678,7 +681,7 @@ void MotionDocument::step(int frames)
 
 QString MotionDocument::suggestedExportName()
 {
-    const QString stem = m_clip ? QFileInfo(m_clipPath).completeBaseName() : QStringLiteral("FLX Film Lab");
+    const QString stem = m_clip ? duplicates::exportStem(m_clipPath) : QStringLiteral("FLX Film Lab");
     QString film = filmName();
     for (const QString &maker : {QStringLiteral("Kodak "), QStringLiteral("Fujifilm "), QStringLiteral("Ilford ")})
         film.remove(maker);
@@ -697,7 +700,7 @@ void MotionDocument::exportTo(const QString &path)
     look.effects = effectsAsPrinted(m_look, *m_packs);
     look.input = readingSettings();
     const LogFormat f = format();
-    const QString source = m_clipPath, packs = m_data.packs, name = QFileInfo(path).fileName();
+    const QString source = duplicates::file(m_clipPath), packs = m_data.packs, name = QFileInfo(path).fileName();
     m_status = QStringLiteral("Exporting %1…").arg(name);
     QPointer<MotionDocument> self(this);
     const ExportComment comment = exportComment();
@@ -1002,7 +1005,7 @@ void MotionDocument::copyLook()
 {
     if (!m_clip)
         return;
-    m_copiedLook.emplace(grade(), QFileInfo(m_clipPath).fileName());
+    m_copiedLook.emplace(grade(), duplicates::name(m_clipPath));
     m_browser.setHasCopiedSettings(true);
     emit changed();
 }
@@ -1064,7 +1067,7 @@ void MotionDocument::exportSelected(const QString &folder)
         QString filmName = QString::fromStdString(film ? film->name : look.recipe.filmStock);
         for (const QString &maker : {QStringLiteral("Kodak "), QStringLiteral("Fujifilm "), QStringLiteral("Ilford ")})
             filmName.remove(maker);
-        const QString stem = QFileInfo(path).completeBaseName() + QLatin1Char(' ') + filmName;
+        const QString stem = duplicates::exportStem(path) + QLatin1Char(' ') + filmName;
         QString name = stem + QStringLiteral(".mov");
         for (int n = 2; taken.count(name.toLower()) || QFileInfo::exists(QDir(folder).filePath(name)); ++n)
             name = QStringLiteral("%1 %2.mov").arg(stem).arg(n);
@@ -1089,7 +1092,7 @@ void MotionDocument::exportSelected(const QString &folder)
                 cancelled = true;
                 break;
             }
-            const QString name = QFileInfo(job.source).fileName();
+            const QString name = duplicates::name(job.source);
             QMetaObject::invokeMethod(qApp, [self, done, name, total = int(jobs.size())] {
                 if (!self || !self->m_browser.batch())
                     return;
@@ -1103,7 +1106,9 @@ void MotionDocument::exportSelected(const QString &folder)
             });
             try {
                 // read in its own format, metered for its stock, every frame graded at full size
-                const ClipInfo info = readClipInfo(job.source.toStdString());
+                // a duplicate's clip is its file
+                const QString file = duplicates::file(job.source);
+                const ClipInfo info = readClipInfo(file.toStdString());
                 MotionLook look = job.look;
                 InputSettings settings = look.input;
                 const LogFormat f = look.input.format ? *look.input.format : info.detection().first;
@@ -1114,14 +1119,14 @@ void MotionDocument::exportSelected(const QString &folder)
                     if (const auto known = highlights.find(job.source); known != highlights.end() && known->second.first == settings)
                         highlight = known->second.second;
                     else
-                        highlight = clipHighlight(job.source.toStdString(), settings, f);
+                        highlight = clipHighlight(file.toStdString(), settings, f);
                     if (highlight)
                         look.recipe.exposureEV = clipExposure(*highlight, builder.highlightHeadroomStops(film));
                 }
                 look.effects = effectsAsPrinted(look, packs);
                 look.input = settings;
                 int shown = -1;
-                runClipExport(packsDir, job.source, job.target, look, f, [this, self, &shown](double p) {
+                runClipExport(packsDir, file, job.target, look, f, [this, self, &shown](double p) {
                     const int permille = int(p * 1000);
                     if (permille != shown) {
                         shown = permille;
@@ -1179,4 +1184,68 @@ void MotionDocument::prepareToQuit()
 {
     recordCurrent();
     m_library.save(true);
+}
+
+// MARK: - Duplicates
+
+void MotionDocument::duplicate(std::vector<QString> paths)
+{
+    if (paths.empty() && m_clip)
+        paths = {m_clipPath};
+    if (paths.empty())
+        return;
+    recordCurrent();
+    QString opening;
+    for (const QString &path : paths) {
+        const QString copy = duplicates::of(path, m_library.nextDuplicateNumber(duplicates::file(path)));
+        std::optional<MotionLook> look;
+        if (m_clip && path == m_clipPath)
+            look = grade();
+        else if (const auto it = m_edits.find(path); it != m_edits.end())
+            look = gradeOf(it->second);
+        else if (const auto kept = m_library.record(path); kept && kept->look)
+            look = kept->look;
+        const std::optional<ImageLibrary::Flag> flag = m_browser.flag(path);
+        m_library.update(copy, [&](ImageLibrary::Record &r) {
+            r.look = look;
+            r.flag = flag;
+            r.removed = false;
+        });
+        m_browser.addDuplicate(copy, flag, look.has_value());
+        if (m_clip && path == m_clipPath)
+            opening = copy;
+    }
+    if (!opening.isEmpty()) {
+        m_browser.setSelection({opening});
+        open(opening);
+    }
+    emit changed();
+}
+
+void MotionDocument::deleteDuplicates(const std::vector<QString> &paths)
+{
+    std::set<QString> doomed;
+    for (const QString &path : paths)
+        if (duplicates::isDuplicate(path))
+            doomed.insert(path);
+    if (doomed.empty())
+        return;
+    if (m_clip && doomed.count(m_clipPath)) {
+        m_recordTimer.stop();
+        const QString file = duplicates::file(m_clipPath);
+        m_browser.setSelection({file});
+        open(file);
+    }
+    for (const QString &item : doomed) {
+        m_library.update(item, [](ImageLibrary::Record &r) {
+            r.removed = true;
+            r.look.reset();
+            r.flag.reset();
+        });
+        m_edits.erase(item);
+        m_histories.erase(item);
+        m_openedWith.erase(item);
+    }
+    m_browser.removeDuplicates(doomed);
+    emit changed();
 }

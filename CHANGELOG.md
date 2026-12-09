@@ -1,5 +1,27 @@
 # Changelog
 
+## 2.3.0 (2026-12-09)
+
+Version 2.3 adds a grid for culling, duplicates for a second edit of the
+same picture or clip, and a weekly check for updates, on the Mac and on
+Windows.
+
+### New
+- **Check for updates,** once a week and from Check for Updates… in the app
+  menu (the Help menu on Windows): a newer version's release notes and a
+  button to download it. The app sends GitHub nothing but its version number
+  and installs nothing itself; Settings turns the weekly check off.
+- **The grid:** the folder's pictures or clips filling the window to cull them
+  (⌘G, or the grid button beside the folder's name), larger, sized with a
+  slider, selected and flagged as in the sidebar; Return or a double-click
+  opens one in the editor. Selecting decodes nothing, and the grid's pictures
+  come as fast as the sidebar's.
+- **Duplicates:** a second edit of a picture or a clip, with settings, a flag
+  and an undo history of its own, listed right after it as *DSC_0871.NEF 2*
+  (⌘D, or the sidebar's right-click menu). No second file is made; a
+  duplicate's export is named apart (*DSC_0871-2_Portra400.jpg*) and its
+  sidecar, with Save settings beside images on, is `DSC_0871.NEF.2.flx`.
+
 ## 2.2.0 (2026-11-24)
 
 Version 2.2 adds grain and compression options for clips, new films and

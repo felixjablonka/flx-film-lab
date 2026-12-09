@@ -5,6 +5,7 @@
 #include "Document.h"
 #include "ImageLibrary.h"
 #include "SetupBuilder.h"
+#include "UpdateCheck.h"
 #include "Widgets.h"
 
 #include <QCheckBox>
@@ -13,6 +14,7 @@
 #include <QGridLayout>
 #include <QHBoxLayout>
 #include <QLabel>
+#include <QLocale>
 #include <QPushButton>
 #include <QRadioButton>
 #include <QScrollArea>
@@ -264,6 +266,30 @@ QWidget *SettingsDialog::buildGeneral()
     m_commentExample = explanation(QString());
     comment->addUnder(m_commentExample);
     layout->addWidget(comment);
+
+    layout->addSpacing(8);
+    layout->addWidget(heading(QStringLiteral("Updates")));
+    auto *updates = new Group;
+    m_checkUpdates = new Switch;
+    connect(m_checkUpdates, &QAbstractButton::clicked, this, [](bool on) { UpdateCheck::shared().setAutomatic(on); });
+    updates->addRow(QStringLiteral("Check for updates once a week"), m_checkUpdates);
+    auto *checked = new QWidget;
+    auto *row = new QHBoxLayout(checked);
+    row->setContentsMargins(0, 0, 0, 0);
+    m_lastCheck = explanation(QString());
+    m_checkNow = new QPushButton(QStringLiteral("Check Now"));
+    connect(m_checkNow, &QPushButton::clicked, this, [] { UpdateCheck::shared().checkNow(); });
+    row->addWidget(m_lastCheck, 1);
+    row->addWidget(m_checkNow);
+    updates->addUnder(checked);
+    updates->addUnder(explanation(QStringLiteral(
+        "FLX Film Lab asks GitHub whether a newer version has been released, and offers to download it. It sends "
+        "nothing but its version number, and installs nothing itself.")));
+    layout->addWidget(updates);
+    connect(&UpdateCheck::shared(), &UpdateCheck::lastCheckChanged, this, [this] { refresh(); });
+    connect(&UpdateCheck::shared(), &UpdateCheck::stateChanged, this, [this] {
+        m_checkNow->setEnabled(UpdateCheck::shared().state().phase != UpdateCheck::Phase::Checking);
+    });
     return page;
 }
 
@@ -584,6 +610,11 @@ void SettingsDialog::refresh()
     m_commentFilter->setChecked(comment.filter);
     m_commentExample->setText(commentExampleText());
     m_monitor->setText(monitorText());
+    m_checkUpdates->setChecked(UpdateCheck::shared().automatic());
+    const std::optional<QDateTime> last = UpdateCheck::shared().lastCheck();
+    m_lastCheck->setText(last ? QStringLiteral("Last checked %1.")
+                                    .arg(QLocale().toString(last->toLocalTime(), QStringLiteral("d MMMM yyyy, HH:mm")))
+                              : QStringLiteral("Not checked yet."));
 
     // the defaults as a picture would start with them
     const Recipe start = startingRecipe(m_doc.packs(), defaultFilmSetting(), defaultPaperSetting());

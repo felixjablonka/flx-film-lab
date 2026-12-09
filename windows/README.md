@@ -139,6 +139,11 @@ packs, the port's own setups within 1.2e-7 of the Mac's and its renders on
 Direct3D 12 within ΔE2000 0.027; and folders sorted by the date shot and
 Settings' comment in exported files, as the Mac's.
 
+Followed to the Mac's 2.3.0: the weekly check for updates (`app/UpdateCheck`,
+through Qt Network and Windows' own TLS), duplicates (`app/Duplicates.h`, with
+the Mac's sidecar and export names) and the grid to cull a folder in
+(`app/FolderGrid`), as the Mac's.
+
 Past 12 MP the intermediates are half precision, as the Mac's. The shaped
 print (`apply_geometry`), dodge & burn (MaskRasterizer) and Glow's effects
 (Core Image kernels on the Mac) are ported with the app (below), and the RAW
@@ -262,12 +267,39 @@ neither, when the file was made; names go in order where those agree. The
 dates are read side by side, only when a folder is sorted by them: 100 NEFs
 in 9 ms on the PC.
 
+View > Grid (Ctrl+G, or the grid button beside the folder's name) puts the
+folder in a grid where the sidebar, the editor and the inspector were
+(`FolderGrid`, as the Mac's `FolderGrid.swift`): larger pictures, as many to a
+row as the slider in its head allows, widened to fill the window, selected and
+flagged as in the sidebar (click, Ctrl- and Shift-click, the arrow keys, P, X
+and U, a cell's pick and reject buttons). Selecting opens nothing, so culling
+decodes nothing; Return, Space or a double click opens a picture in the
+editor, Esc or Done goes back to it as it was. Its pictures are 768 px on the
+long side, from a store of their own (`FolderBrowser::gridThumbnails`, at most
+200 kept, let go when the grid closes); a picture with settings of its own
+shows the sidebar's print at once while its own is made, cached apart from the
+sidebar's. A preview read begun before a store let its pictures go lands
+nowhere.
+
+File > Duplicate (Ctrl+D, or a row's right-click menu) gives a picture, or a
+clip, a second edit, listed right after it as "DSC_0871.NEF 2" (`Duplicates.h`,
+as the Mac's `Duplicates.swift`): the same file, with settings, a flag and an
+undo history of its own, starting from the picture's as they are, and no
+second file. An item is its file's path, and a duplicate's that path with its
+number, `...\DSC_0871.NEF#2`, which counts only right after the file's
+extension; what is read for it is the file, and its record, sidecar and
+export's name (`DSC_0871-2_Portra400.jpg`) are its own. A duplicate and its
+file share one decode and switch without decoding again. Delete Duplicate…
+takes one away, never the file, and keeps it deleted (`"removed": true`, as
+the Mac writes it), so no older sidecar brings it back.
+
 Each picture's settings and flag, and each clip's look and flag, are kept
 between launches in a library in `%APPDATA%\FLX Film Lab\Library`, one file
 per folder (`ImageLibrary`); a folder moved or renamed is found again by its
 files' names and sizes. With Save settings beside images (Settings) each
-record also goes into `DSC_0871.NEF.flx` beside its picture, the
-Mac app's own form, so a folder's settings travel between the two apps both
+record also goes into `DSC_0871.NEF.flx` beside its picture, and a
+duplicate's into `DSC_0871.NEF.2.flx`, the Mac app's own form, so a folder's
+settings travel between the two apps both
 ways (`flxport-checks` reads sidecars the Mac app wrote, and the Mac's own
 decoder reads the port's); a sidecar is read wherever there is one, and of
 it and the library the newer counts. Copy Settings and Paste Settings to
@@ -313,7 +345,12 @@ Tri-X 400; camera filter: Red, Wratten 25; paper: Ilford Multigrade RC
 Deluxe", the credit, the film, the filter and the paper each switched on or
 off (without the credit it starts at the film; a motion picture film names
 its print film; a slide seen as one and an instant print name no paper),
-with none on nothing written there; the inspector's Output
+with none on nothing written there; and Updates (`UpdateCheck`, under the
+Mac's keys), whether the app asks GitHub once a week for a newer version, when
+it last asked, and Check Now. Help > Check for Updates… asks at any time; a
+newer version's dialog shows its release notes and Download opens its
+installer, which updates the app in place, and `--check-for-updates` asks from
+the command line and prints what it found. The inspector's Output
 section keeps the picture's own colour space and gamut compression. Its Film
 & Paper tab is the Mac's (`NewPictures`, `PaperRule` in `engine/Packs`,
 `startingRecipe` and `pickingFilm` in `engine/SetupBuilder`): what a picture
@@ -442,10 +479,19 @@ folder sorted by file name and by the date shot, in a folder named with
 letters outside ASCII: the four NEFs named against the order they were shot
 in, their dates as the camera wrote them, the order shared by both halves
 and ticked in every menu that shows it, Next in Folder following it, and the
-clips' dates from their headers, a log clip's tag read in such a folder too
-(124 checks on the Mac build, all passing on Metal, which only reports the
-menus; 128 on Direct3D 12, all passing, which adds the menus' names at each
-text size). `--text-size
+clips' dates from their headers, a log clip's tag read in such a folder too;
+and duplicates: one listed after its file with its settings and flag,
+its own settings, flag, sidecar and history, Next in Folder, a duplicate of
+a duplicate, their exports' names, found from sidecars alone, deleted and
+kept deleted, one on screen deleted, and a clip's; and the grid: its pictures
+at 768 px, an edited one's print after the sidebar's, cells filling the
+window, P and U, the arrow keys opening nothing, Return opening the picture,
+its pictures let go on close, Esc; and Check for Updates
+without the network: GitHub's answer read, versions compared, the week
+between checks, Skip This Version, the dialog with the notes, the Help
+menu's item and Settings' switch (158 checks on the Mac build, all passing on
+Metal, which only reports the menus; Direct3D 12 adds four, the menus' names
+at each text size). `--text-size
 SIZE` shows the panels at a text size for one run, without keeping it.
 
 A slider's tick at the 2560 px preview, all of it (meters, setup, GPU,

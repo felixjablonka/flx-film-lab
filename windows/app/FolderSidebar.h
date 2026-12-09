@@ -52,6 +52,12 @@ signals:
     void exportSelectedRequested();
     void cancelBatchRequested();
     void stepRequested(int offset);
+    // The folder as a grid filling the window (FolderGrid).
+    void gridRequested();
+    // Duplicates of these, each right after its file (Duplicates.h).
+    void duplicateRequested(const std::vector<QString> &paths);
+    // These duplicates deleted, once confirmed; never a file.
+    void deleteDuplicatesRequested(const std::vector<QString> &paths);
 
 private:
     QWidget *buildHeader();

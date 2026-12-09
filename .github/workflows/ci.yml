@@ -13,7 +13,7 @@ jobs:
     # not macos-latest, so a new default cannot change the SDK unnoticed.
     runs-on: macos-26
     steps:
-      - uses: actions/checkout@v5
+      - uses: actions/checkout@v7
 
       - name: The Metal compiler, for the shaders compiled ahead
         # Xcode 26 and later fetch it as a component of its own; build.sh

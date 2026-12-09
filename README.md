@@ -73,6 +73,12 @@ SmartScreen may hold it back: More info, then Run anyway. It needs 64-bit
 Windows 10 or 11 (it is tested on 11) and a graphics card with Direct3D 12
 or 11.
 
+Once a week the app asks GitHub whether a newer version has been released, and
+if so shows what is new in it with a button to download it. It sends nothing but
+its version number and installs nothing itself. Check for Updates… (in the app
+menu on the Mac, the Help menu on Windows) asks at any time, and Settings turns
+the weekly check off.
+
 Releases also carry a V-Log LUT pack, `FLX-Film-Lab-V-Log-LUTs-<version>.zip`,
 for a Lumix camera's Real Time LUT: every film stock on its usual paper, slides
 on a light table and Polaroid's prints as they develop at 70 F, Tri-X pushed two
@@ -323,6 +329,19 @@ the pictures either side are decoded ahead, so the next is on screen at once.
   same in Stills and Motion. The dates are read as the folder opens, about
   half a millisecond a NEF.
 
+- **The grid.** **Grid** (⌘G in the View menu, or the grid button beside the
+  folder's name) fills the window with the folder's pictures, larger, to cull
+  them: the slider in its head sets their size, and they widen to fill the
+  window. Click, ⌘-click and ⇧-click select, the arrow keys move (⇧ extends),
+  P, X and U flag, and All, Picks or No Rejects filter, as in the sidebar.
+  Selecting opens nothing, so culling decodes nothing. Return, Space or a
+  double-click opens a picture in the editor, and Esc or Done goes back to the
+  editor as it was. The pictures are 768 px on the long side: the camera's own
+  preview, read in the same time as the sidebar's (about 0.5 s for a screen
+  of 24 NEFs on an M4 Pro, 1.3 s for 89), or for a picture with settings of
+  its own its print, the sidebar's shown at once while its own is made. They
+  take some 1.4 MB each, at most 200 are kept, and all go when the grid
+  closes. Clips have it too.
 - **Culling.** P picks, X rejects and U unflags the pictures selected, as the
   sidebar's right-click menu does, which shows the keys. With the pointer
   over a row, a flag and a cross show at its end: they pick and reject its
@@ -338,14 +357,22 @@ the pictures either side are decoded ahead, so the next is on screen at once.
   Each is metered on its own, so it prints as it would on screen, and a
   picture never opened gets the look on screen, its autos as opening it
   would set them.
+- **Duplicates.** **Duplicate** (⌘D, in the File menu or a picture's
+  right-click menu) gives a picture a second edit, listed right after it as
+  *DSC_0871.NEF 2*: the same RAW file, with settings, a flag and an undo
+  history of its own, starting from the picture's as they are. No second file
+  is made. Each prints on its own in Export Selected, its name numbered,
+  *DSC_0871-2_Portra400.jpg*, and **Delete Duplicate…** takes a duplicate away
+  again, never the file. Clips have them too, each with a look of its own.
 - **Kept between launches.** Each picture's settings and flag are kept in the
   app's library, in Application Support, and nothing is written into the
   folder. A folder moved or renamed is found again by its files' names and
   sizes. With **Save settings beside images** on (in Settings, ⌘,), each
   picture's settings and flag also go into a small file beside it,
   `DSC_0871.NEF.flx`, which travels with the folder to another drive, another
-  Mac or the Windows app. Of the two, the newer counts; a sidecar is read
-  wherever there is one.
+  Mac or the Windows app, and a duplicate's into its own, `DSC_0871.NEF.2.flx`,
+  which versions of the app before duplicates leave alone. Of the two, the newer
+  counts; a sidecar is read wherever there is one.
 - **Thumbnails.** A picture shows the camera's own preview until it has
   settings of its own, then its print. Only the pictures in view are read, so a
   folder of hundreds lists at once.
@@ -992,6 +1019,8 @@ keeps it between launches. Its General tab:
   film profile. With none ticked, nothing is written there, and a camera's own
   comment and description stay as they were either way (*Opening and
   exporting*).
+- **Updates.** Whether the app asks GitHub once a week for a newer version,
+  when it last asked, and Check Now (*Download*).
 
 Its Film & Paper tab:
 
