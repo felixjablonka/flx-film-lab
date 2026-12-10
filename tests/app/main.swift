@@ -1790,6 +1790,60 @@ func gridPictures() async throws {
     defaults.removePersistentDomain(forName: suite)
 }
 
+/// A picture's print across an update: the print made before, by another
+/// version or with other settings, stands in until the new one is made; and
+/// a print waits while the picture being edited opens, renders or changes.
+@MainActor func printsKept() async throws {
+    print("prints kept across updates, and made after the picture being edited")
+    check(ThumbnailStore.renderFingerprint == Exporter.Provenance.software,
+          "without the app's bundle, prints are keyed on the version (the app's on build.sh's render fingerprint)")
+    let fm = FileManager.default
+    let dir = scratch.appendingPathComponent("kept/Roll")
+    try fm.createDirectory(at: dir, withIntermediateDirectories: true)
+    let file = dir.appendingPathComponent("A.tif")
+    try writeImage(file, width: 1200, height: 800, colour: (0.9, 0.8, 0.7))
+    let url = FolderBrowser.canonical(file)
+    var recipe = Recipe()
+    recipe.filmStock = "kodak_portra_400"
+    var before = DocumentModel.ImageEdits(recipe: recipe, whiteBalance: .filmReference, customTemperature: 5500, customTint: 0)
+    before.recipe.exposureEV = -1
+    var after = before
+    after.recipe.exposureEV = 1
+    // the print an earlier version made, black as no print of this picture is,
+    // cached under its own key
+    let earlier = CGContext(data: nil, width: 256, height: 171, bitsPerComponent: 8, bytesPerRow: 0,
+                            space: CGColorSpace(name: CGColorSpace.sRGB)!,
+                            bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue)!
+    earlier.setFillColor(CGColor(red: 0, green: 0, blue: 0, alpha: 1))
+    earlier.fill(CGRect(x: 0, y: 0, width: 256, height: 171))
+    ThumbnailStore.saveCached(earlier.makeImage()!, key: ThumbnailStore.printKey(url, edits: before))
+    let store = ThumbnailStore()
+    let gate = AheadGate()
+    store.printGate = gate
+    gate.set(rendering: true)
+    store.request(url, edits: after)
+    check(meanLuminance(store.images[url], rows: 0...1) < 0.02,
+          "the earlier print shows at once (\(size(store.images[url]))), not the file's own picture")
+    try? await Task.sleep(for: .milliseconds(1500))
+    let key = ThumbnailStore.printKey(url, edits: after)
+    check(ThumbnailStore.loadCached(key) == nil && meanLuminance(store.images[url], rows: 0...1) < 0.02,
+          "while the picture being edited renders, the new print waits")
+    gate.set(rendering: false)
+    check(await waitUntil(timeout: 60) { ThumbnailStore.loadCached(key) != nil },
+          "then it is made, and cached")
+    check(await waitUntil(timeout: 10) { meanLuminance(store.images[url], rows: 0...1) > 0.05 },
+          "and shown in the earlier one's place")
+    gate.set(lastFrame: Date())
+    var third = after
+    third.recipe.exposureEV = 0
+    store.request(url, edits: third)
+    try? await Task.sleep(for: .milliseconds(200))
+    check(ThumbnailStore.loadCached(ThumbnailStore.printKey(url, edits: third)) == nil,
+          "a slider's frame holds the next print half a second")
+    check(await waitUntil(timeout: 60) { ThumbnailStore.loadCached(ThumbnailStore.printKey(url, edits: third)) != nil },
+          "then it goes")
+}
+
 /// Check for Updates without the network: GitHub's answer for releases/latest
 /// read (its disk image the download), versions compared number by number,
 /// a check due a week after the last, Skip This Version passed over by the
@@ -1862,6 +1916,7 @@ try await folderOrder()
 try await folders()
 try await duplicates()
 try await gridPictures()
+try await printsKept()
 try await undoRedo()
 try await loupe()
 try await newPictures()

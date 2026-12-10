@@ -29,6 +29,7 @@ from scipy.stats import norm
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import datasheet as ds  # noqa: E402
+import profile_credits  # noqa: E402
 import trace_raster_plot as raster  # noqa: E402
 import stock_overrides  # noqa: E402
 import vector_plots  # noqa: E402
@@ -1500,6 +1501,8 @@ def build_unmixed(build: Build) -> Path:
             f"dye set and process."
         )
     profile.metadata.created = build.created
+    # the donor's credit came with the clone: this one is built here
+    profile_credits.apply(profile.metadata)
 
     OUT_DIR.mkdir(parents=True, exist_ok=True)
     path = OUT_DIR / f"{build.stock}.json"
@@ -1582,6 +1585,7 @@ def build_one(build: Build) -> Path:
         f"stock's dye set and process."
     )
     profile.metadata.created = "2026-08-10"
+    profile_credits.apply(profile.metadata)
 
     # `save_profile` only ever writes inside the installed package; these
     # profiles belong to this repo, so serialise with the same helpers by hand.

@@ -58,3 +58,9 @@ Distortion distortionFor(const std::string &rawPath, const LensInfo &lens, int w
 // Each output pixel from the source position the distortion gives, bicubic,
 // clamped at the edges.
 void correctDistortion(std::vector<float3> &rgb, int w, int h, const Distortion &d);
+
+// A DNG's NoiseProfile (0xc761), read with the lens's TIFF reader: the raw
+// noise's variance S x + O for a value x from black 0 to white 1, before the
+// white balance (the DNG specification's model), of the green plane where
+// there is one per plane. False where the file has none.
+bool dngNoiseProfile(const std::string &path, double &s, double &o);

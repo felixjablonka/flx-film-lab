@@ -1,0 +1,27 @@
+#version 440
+// A picture's 4x4 block means, at quarter size (RawDetail's regionalMeans;
+// the last row or column of blocks shorter where the picture does not divide).
+
+layout(local_size_x = 16, local_size_y = 16) in;
+
+layout(binding = 0) uniform sampler2D src;
+layout(binding = 1, rgba32f) uniform writeonly image2D dst;
+
+void main()
+{
+    ivec2 gid = ivec2(gl_GlobalInvocationID.xy);
+    ivec2 size = imageSize(dst);
+    if (gid.x >= size.x || gid.y >= size.y) return;
+    ivec2 full = textureSize(src, 0);
+    vec3 sum = vec3(0.0);
+    int count = 0;
+    for (int dy = 0; dy < 4; ++dy)
+        for (int dx = 0; dx < 4; ++dx) {
+            ivec2 p = 4 * gid + ivec2(dx, dy);
+            if (p.x < full.x && p.y < full.y) {
+                sum += texelFetch(src, p, 0).rgb;
+                ++count;
+            }
+        }
+    imageStore(dst, gid, vec4(sum / float(count), 1.0));
+}

@@ -887,6 +887,31 @@ float fillZoom(Distortion d, int w, int h)
 
 } // namespace
 
+bool dngNoiseProfile(const std::string &path, double &s, double &o)
+{
+    FileSource file(path);
+    const Tiff tiff(file, 0);
+    // the raw image's IFD (NewSubfileType 0) first, as the specification
+    // places the tag, else any
+    const TiffValue *value = nullptr;
+    for (const auto &ifd : tiff.ifds) {
+        const auto type = ifd.find(0x00fe);
+        const auto it = ifd.find(0xc761);
+        if (it != ifd.end() && !it->second.bytes.empty() && (type == ifd.end() || tiff.number(type->second, 0) == 0))
+            value = &it->second;
+    }
+    if (!value)
+        value = tiff.find(0xc761);
+    if (!value || value->count < 2 || value->count % 2)
+        return false;
+    // a pair per colour plane, in CFAPlaneColor's order (red, green, blue),
+    // or one for all: green's
+    const uint32_t pair = value->count >= 4 ? 1 : 0;
+    s = tiff.number(*value, 2 * pair);
+    o = tiff.number(*value, 2 * pair + 1);
+    return s > 0 && std::isfinite(s) && std::isfinite(o);
+}
+
 Distortion distortionFor(const std::string &rawPath, const LensInfo &lens, int w, int h, const std::string &lensfunDir,
                          bool cameraData)
 {
@@ -967,27 +992,50 @@ void correctDistortion(std::vector<float3> &rgb, int w, int h, const Distortion 
         return;
     std::vector<float3> out(rgb.size());
     const float cx = 0.5f * float(w - 1), cy = 0.5f * float(h - 1);
-    auto weights = [](float t, float k[4]) {
-        // Catmull-Rom (cubic convolution, a = -0.5)
-        const float t2 = t * t, t3 = t2 * t;
-        k[0] = -0.5f * t3 + t2 - 0.5f * t;
-        k[1] = 1.5f * t3 - 2.5f * t2 + 1;
-        k[2] = -1.5f * t3 + 2 * t2 + 0.5f * t;
-        k[3] = 0.5f * t3 - 0.5f * t2;
+    // Lanczos-3, held to the light of the four pixels round the point: the
+    // correction moves nearly every pixel by a fraction of one, and the
+    // Catmull-Rom it took before softened the whole frame by as much (DSC_3708:
+    // fine detail 0.168 against 0.182 in Apple's decode, 0.185 now). The hold
+    // keeps the wider lobes from ringing dark round a lamp.
+    auto weights = [](float t, float k[6]) {
+        float sum = 0;
+        for (int i = 0; i < 6; ++i) {
+            const double x = double(t) - (i - 2);
+            double v = 1;
+            if (std::abs(x) > 1e-9) {
+                const double px = 3.14159265358979323846 * x;
+                v = std::abs(x) < 3 ? 3 * std::sin(px) * std::sin(px / 3) / (px * px) : 0;
+            }
+            k[i] = float(v);
+            sum += k[i];
+        }
+        for (int i = 0; i < 6; ++i)
+            k[i] /= sum;
     };
     auto sample = [&](float sx, float sy) {
         const int x0 = int(std::floor(sx)), y0 = int(std::floor(sy));
-        float kx[4], ky[4];
+        float kx[6], ky[6];
         weights(sx - float(x0), kx);
         weights(sy - float(y0), ky);
         float3 sum;
-        for (int j = 0; j < 4; ++j) {
-            const int yy = std::clamp(y0 - 1 + j, 0, h - 1);
+        for (int j = 0; j < 6; ++j) {
+            const int yy = std::clamp(y0 - 2 + j, 0, h - 1);
             float3 row;
-            for (int i = 0; i < 4; ++i)
-                row += rgb[size_t(yy) * w + std::clamp(x0 - 1 + i, 0, w - 1)] * kx[i];
+            for (int i = 0; i < 6; ++i)
+                row += rgb[size_t(yy) * w + std::clamp(x0 - 2 + i, 0, w - 1)] * kx[i];
             sum += row * ky[j];
         }
+        float3 low = rgb[size_t(std::clamp(y0, 0, h - 1)) * w + std::clamp(x0, 0, w - 1)], high = low;
+        for (int j = 0; j < 2; ++j)
+            for (int i = 0; i < 2; ++i) {
+                const float3 &p = rgb[size_t(std::clamp(y0 + j, 0, h - 1)) * w + std::clamp(x0 + i, 0, w - 1)];
+                for (int c = 0; c < 3; ++c) {
+                    low[c] = std::min(low[c], p[c]);
+                    high[c] = std::max(high[c], p[c]);
+                }
+            }
+        for (int c = 0; c < 3; ++c)
+            sum[c] = std::clamp(sum[c], low[c], high[c]);
         return sum;
     };
     // DNG's warp, per plane, from its own centre and radius

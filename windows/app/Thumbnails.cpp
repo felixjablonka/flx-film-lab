@@ -1,5 +1,7 @@
 #include "Thumbnails.h"
 
+#include "RenderFingerprint.h"
+
 #include "DisplayColour.h"
 #include "Duplicates.h"
 
@@ -38,12 +40,13 @@ QString hashed(const QString &text)
     return QString::fromLatin1(QCryptographicHash::hash(text.toUtf8(), QCryptographicHash::Sha256).left(16).toHex());
 }
 
-// The key of an item's print: the file as it is on disk, the settings, the
-// app. One folder an item, so a duplicate's print never clears its file's.
+// The key of an item's print: the file as it is on disk, the settings, what
+// renders it. One folder an item, so a duplicate's print never clears its file's.
 QString keyFor(const QString &path, const QJsonObject &settings, int side)
 {
     const QFileInfo info(duplicates::file(path));
-    const QString made = ImageLibrary::software() + QLatin1Char('|')
+    const QString made = QLatin1String(kRenderFingerprint) + QLatin1Char('|')
+        + QString::number(ThumbnailStore::printMethod) + QLatin1Char('|')
         + QString::number(info.lastModified().toSecsSinceEpoch()) + QLatin1Char('|') + QString::number(info.size())
         + QLatin1Char('|') + QString::fromUtf8(QJsonDocument(settings).toJson(QJsonDocument::Compact));
     const QString item = side == ThumbnailStore::size ? path : path + QStringLiteral("@") + QString::number(side);
@@ -127,8 +130,9 @@ public:
         });
     }
 
-    // The print of a picture with settings of its own: decoded small, metered
-    // on that decode as it would be on screen, printed with its settings.
+    // The print of a picture with settings of its own: decoded small, its
+    // mosaic binned (DecodeOptions::nearSize), metered on that decode as it
+    // would be on screen, printed with its settings.
     QImage print(const QString &item, const Look &edits, int side)
     {
         if (!m_engine)
@@ -143,6 +147,7 @@ public:
         key.temperature = edits.customTemperature;
         key.tint = edits.customTint;
         key.maxDimension = std::max(512, side);
+        key.nearSize = true;
         const RenderEngine::Source source = m_engine->setPicture(m_engine->decode(key), path);
         const auto output = m_engine->render(edits.recipe, source.id);
         return output ? output->image : QImage();
@@ -289,7 +294,11 @@ void ThumbnailStore::request(const QString &path, const std::optional<Look> &edi
         return;
     }
     if (!m_images.count(path)) {
-        if (!interim.isNull())
+        // until its print is made: the one made before, by another version
+        // or with other settings, else the smaller one, else the camera's
+        if (QImage earlier = loadEarlier(key); !earlier.isNull())
+            put(std::move(earlier), path, {});
+        else if (!interim.isNull())
             put(interim, path, {});
         else
             readPreview(path);
@@ -317,7 +326,9 @@ void ThumbnailStore::requestClip(const QString &path, const std::optional<Motion
         return;
     }
     if (!m_images.count(path)) {
-        if (!interim.isNull())
+        if (QImage earlier = loadEarlier(key); !earlier.isNull())
+            put(std::move(earlier), path, {});
+        else if (!interim.isNull())
             put(interim, path, {});
         else
             readPreview(path);
@@ -451,7 +462,15 @@ void ThumbnailStore::makePrint(const QString &path, const Look &edits, const QSt
         return;
     if (!m_worker)
         m_worker = std::make_unique<ThumbnailWorker>(m_data);
-    m_worker->post(m_worker->round(), [path, edits, side = m_side](ThumbnailWorker &w) { return w.print(path, edits, side); },
+    const int round = m_worker->round();
+    m_worker->post(round, [path, edits, side = m_side, gate = m_gate, round](ThumbnailWorker &w) {
+                       // the picture being edited first: its decode, its frames
+                       if (gate)
+                           gate->waitWhileBusy([&] { return round != w.round(); });
+                       if (round != w.round())
+                           return QImage();
+                       return w.print(path, edits, side);
+                   },
                    this, [this, path, key](QImage image) {
                        m_printing.erase(key);
                        if (image.isNull())
@@ -552,6 +571,15 @@ QImage ThumbnailStore::loadCached(const QString &key)
     if (!QFileInfo::exists(file))
         return {};
     return QImage(file).convertToFormat(QImage::Format_RGB32);
+}
+
+QImage ThumbnailStore::loadEarlier(const QString &key)
+{
+    const QDir folder = QFileInfo(QDir(cacheDirectory()).filePath(key + QStringLiteral(".jpg"))).absoluteDir();
+    const QStringList files = folder.entryList({QStringLiteral("*.jpg")}, QDir::Files);
+    if (files.isEmpty())
+        return {};
+    return QImage(folder.filePath(files.first())).convertToFormat(QImage::Format_RGB32);
 }
 
 void ThumbnailStore::saveCached(const QImage &image, const QString &key)

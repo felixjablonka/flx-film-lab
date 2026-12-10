@@ -1,17 +1,21 @@
 #version 440
-// The guided filter's a and b for both chromas from the windows' means, the
-// edge threshold three times the noise at the level (the guide being cube
-// roots, its noise's variance is the luminance's over 9 Y^(4/3)).
-// RawDetail's reduceColourNoise.
+// The guided filter's a and b for both chromas from the windows' means, and
+// the share of what the fit leaves that is kept. RawDetail's fitChroma: the
+// slope drawn towards the window's own colour by the edge threshold
+// (kChromaEdge times the noise at the level), trusted as far as the window's
+// light stands above three times its noise; what the fit leaves kept by
+// Wiener's weight, 1 - kChromaKeep times the colour noise over it.
 
 layout(local_size_x = 16, local_size_y = 16) in;
 
 layout(binding = 0) uniform sampler2D first;        // means of I, I^2, c1, c2
-layout(binding = 1) uniform sampler2D second;       // means of I c1, I c2
+layout(binding = 1) uniform sampler2D second;       // means of I c1, I c2, c1^2, c2^2
 layout(binding = 2, rgba32f) uniform writeonly image2D ab;     // a1, b1, a2, b2
-layout(std140, binding = 3) uniform Noise {
-    vec4 noise;             // x a, y b: the half size's variance a Y + b
+layout(std140, binding = 3) uniform Chroma {
+    vec4 noise;             // x a, y b: the half size's variance a Y + b; z kChromaEdge, w kChromaKeep
+    vec4 chroma;            // xy: the colour noise over the luminance's measure (PictureNoise::chroma)
 } u;
+layout(binding = 4, rgba32f) uniform writeonly image2D keep;   // the kept shares of c1 and c2
 
 float variance(float y) { return max(1e-12, u.noise.x * max(y, 0.0) + u.noise.y); }
 
@@ -21,11 +25,19 @@ void main()
     ivec2 size = imageSize(ab);
     if (gid.x >= size.x || gid.y >= size.y) return;
     vec4 m = texelFetch(first, gid, 0);
-    vec2 mp = texelFetch(second, gid, 0).xy;
-    float varI = max(0.0, m.y - m.x * m.x);
-    float level = max(pow(max(m.x, 0.0), 3.0), 1e-5);
-    float epsilon = variance(level) / pow(level, 4.0 / 3.0);
-    float a1 = (mp.x - m.x * m.z) / (varI + epsilon);
-    float a2 = (mp.y - m.x * m.w) / (varI + epsilon);
-    imageStore(ab, gid, vec4(a1, m.z - a1 * m.x, a2, m.w - a2 * m.x));
+    vec4 s = texelFetch(second, gid, 0);
+    float level = m.x, v = variance(level);
+    float varI = max(0.0, m.y - level * level);
+    float epsilon = u.noise.z * v;
+    float trust = level > 0.0 ? level * level / (level * level + 9.0 * v) : 0.0;
+    vec2 meanP = m.zw;
+    vec2 cov = s.xy - level * meanP;
+    vec2 varP = max(vec2(0.0), s.zw - meanP * meanP);
+    vec2 own = level > 0.0 ? meanP / level * trust : vec2(0.0);
+    vec2 a = (cov + epsilon * own) / (varI + epsilon);
+    vec2 b = meanP - a * level;
+    vec2 left = max(varP - 2.0 * a * cov + a * a * varI, vec2(1e-20));
+    vec2 kept = max(vec2(0.0), 1.0 - u.noise.w * u.chroma.xy * v / left);
+    imageStore(ab, gid, vec4(a.x, b.x, a.y, b.y));
+    imageStore(keep, gid, vec4(kept, 0.0, 0.0));
 }

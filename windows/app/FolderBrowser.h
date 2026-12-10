@@ -14,6 +14,7 @@
 #include <vector>
 
 class ThumbnailStore;
+class PrintGate;
 
 // The folder in the sidebar: its pictures, which of them are selected, and
 // how each is flagged (FolderBrowser.swift). The image on screen is the
@@ -90,6 +91,8 @@ public:
     // 1.5 MB each: made when the grid first shows, at most 200 kept, let go
     // when it closes or the folder changes.
     ThumbnailStore &gridThumbnails();
+    // What both stores' prints wait for: the picture being edited (the Document's).
+    void setPrintGate(std::shared_ptr<PrintGate> gate);
     static constexpr int gridSide = 768;
     // A cell of the grid has come into view: its picture at the grid's size,
     // the sidebar's meanwhile, so an edited picture shows its print at once.
@@ -173,5 +176,6 @@ private:
     std::optional<Batch> m_batch;
     std::unique_ptr<ThumbnailStore> m_thumbnails;
     std::unique_ptr<ThumbnailStore> m_gridThumbnails;
+    std::shared_ptr<PrintGate> m_printGate;
     AppData m_data;
 };

@@ -1,6 +1,7 @@
 #version 440
 // The lens's distortion corrected: each pixel from the source position the
-// model gives, bicubic (Catmull-Rom), the edges clamped. The radial models
+// model gives, Lanczos-3 held to the light of the four pixels round it, the
+// edges clamped. The radial models
 // (Nikon's, Lensfun's three, the tabulated profiles) about the image area's
 // centre; DNG's WarpRectilinear about its own centre, one warp per plane
 // where it has three. LensCorrection's Distortion::scale and
@@ -46,27 +47,46 @@ float radialScale(float r)
     return s / u.shape.y;
 }
 
-void weights(float t, out vec4 k)
+void weights(float t, out float k[6])
 {
-    float t2 = t * t, t3 = t2 * t;
-    k = vec4(-0.5 * t3 + t2 - 0.5 * t, 1.5 * t3 - 2.5 * t2 + 1.0, -1.5 * t3 + 2.0 * t2 + 0.5 * t, 0.5 * t3 - 0.5 * t2);
+    float sum = 0.0;
+    for (int i = 0; i < 6; ++i) {
+        float x = t - float(i - 2);
+        float v = 1.0;
+        if (abs(x) > 1e-6) {
+            float px = 3.14159265358979 * x;
+            v = abs(x) < 3.0 ? 3.0 * sin(px) * sin(px / 3.0) / (px * px) : 0.0;
+        }
+        k[i] = v;
+        sum += v;
+    }
+    for (int i = 0; i < 6; ++i)
+        k[i] /= sum;
 }
 
 vec3 sampleAt(vec2 s, ivec2 size)
 {
     ivec2 i0 = ivec2(floor(s));
-    vec4 kx, ky;
+    float kx[6], ky[6];
     weights(s.x - float(i0.x), kx);
     weights(s.y - float(i0.y), ky);
     vec3 sum = vec3(0.0);
-    for (int j = 0; j < 4; ++j) {
-        int yy = clamp(i0.y - 1 + j, 0, size.y - 1);
+    for (int j = 0; j < 6; ++j) {
+        int yy = clamp(i0.y - 2 + j, 0, size.y - 1);
         vec3 row = vec3(0.0);
-        for (int i = 0; i < 4; ++i)
-            row += texelFetch(src, ivec2(clamp(i0.x - 1 + i, 0, size.x - 1), yy), 0).rgb * kx[i];
+        for (int i = 0; i < 6; ++i)
+            row += texelFetch(src, ivec2(clamp(i0.x - 2 + i, 0, size.x - 1), yy), 0).rgb * kx[i];
         sum += row * ky[j];
     }
-    return sum;
+    // held to the four pixels round the point: no ringing round a lamp
+    vec3 low = texelFetch(src, clamp(i0, ivec2(0), size - 1), 0).rgb, high = low;
+    for (int j = 0; j < 2; ++j)
+        for (int i = 0; i < 2; ++i) {
+            vec3 q = texelFetch(src, clamp(i0 + ivec2(i, j), ivec2(0), size - 1), 0).rgb;
+            low = min(low, q);
+            high = max(high, q);
+        }
+    return clamp(sum, low, high);
 }
 
 // DNG's WarpRectilinear for one plane: the picture sampled where it puts

@@ -27,7 +27,7 @@ class GpuDecoder;
 // Where the app's data is: the film packs, Apple's colour per camera,
 // Lensfun's lens database and RawSpeed's camera list.
 struct AppData {
-    QString packs, appleColour, lensfun, camerasXml;
+    QString packs, appleColour, lensfun, camerasXml, noiseProfiles;
 };
 
 // One decode: the file and every option that changes its pixels
@@ -38,6 +38,7 @@ struct DecodeKey {
     std::string reference = "D55";      // the film's reference illuminant
     double temperature = 5500, tint = 0;
     int maxDimension = 0;               // the long side; 0 keeps the full size
+    bool nearSize = false;              // a print's: binned on the CPU (DecodeOptions::nearSize)
     bool operator==(const DecodeKey &) const = default;
 };
 

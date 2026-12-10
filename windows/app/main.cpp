@@ -75,12 +75,14 @@
 namespace {
 
 // The app's data, next to the program: the film packs, Apple's colour per
-// camera, Lensfun's database and RawSpeed's camera list.
+// camera, Lensfun's database, RawSpeed's camera list and darktable's noise
+// profiles.
 AppData appData()
 {
     const QDir dir(QCoreApplication::applicationDirPath());
     return {dir.filePath(QStringLiteral("packs")), dir.filePath(QStringLiteral("apple-colour.json")),
-            dir.filePath(QStringLiteral("lensfun")), dir.filePath(QStringLiteral("cameras.xml"))};
+            dir.filePath(QStringLiteral("lensfun")), dir.filePath(QStringLiteral("cameras.xml")),
+            dir.filePath(QStringLiteral("noiseprofiles.json"))};
 }
 
 // One app at a time, as on the Mac: a file opened while it runs (Explorer's

@@ -1,10 +1,10 @@
 {
     "metadata": {
         "version": "0.3.4",
-        "copyright": "FLX Film Lab. Profile data measured off the manufacturer's published datasheet.",
+        "copyright": "Copyright (c) 2026 Felix Jablonka, author of FLX Film Lab (https://github.com/felixjablonka/flx-film-lab). Built from the manufacturer's published data, in the profile format of spektrafilm by Andrea Volpato (https://github.com/andreavolpato/spektrafilm) and for its film model; where it takes values from spektrafilm's profiles, the datasource names them.",
         "created": "2026-11-12",
-        "license": "Profile format: spektrafilm (https://github.com/andreavolpato/spektrafilm), CC BY-SA 4.0. The values are the datasheet's own published measurements.",
-        "citation": "Format and model: spektrafilm, https://github.com/andreavolpato/spektrafilm.",
+        "license": "CC BY-SA 4.0 (https://creativecommons.org/licenses/by-sa/4.0/; the full text is in profiles/LICENSE-CC-BY-SA-4.0.txt), as spektrafilm's profiles are.",
+        "citation": "FLX Film Lab by Felix Jablonka, https://github.com/felixjablonka/flx-film-lab. Profile format and film model: spektrafilm by Andrea Volpato, https://github.com/andreavolpato/spektrafilm.",
         "datasource": "Measured off Agfa-Gevaert, AGFAPAN APX 100 PROFESSIONAL technical data (status 08/1995, 1st edition), 35 mm, with Agfa's Professional range sheet (09/1998), which plots the same; the density curve names no developer and measures gamma 0.73, against the 0.65 the sheet's gamma-time plot gives every development it rates the film in (REFINAL 6 min ISO 125, RODINAL 1+25 8 min ISO 100); the sheet's RMS 9.0 is for REFINAL, 6 min at 20 C. Characteristic curve laid on agx's axis with the ISO speed point (0.10 over base + fog) 1.007 decades below mid-grey, box speed ISO 100; base + fog 0.304. Continued at its final gradient for 0.8 decades past the last plotted exposure. Spectral sensitivity: Agfa's curve as plotted (to an equal-energy spectrum, read at density 1.0 above minimum density, as Agfa's range sheet says of all its films' plots). One silver layer, carried as three identical channels."
     },
     "info": {

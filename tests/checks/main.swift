@@ -1613,6 +1613,130 @@ do {
     }
 }
 
+print("a print's decode near its size: as large, as coloured and as metered as one shrunk from full size")
+// The sidebar's and the grid's prints have the RAW decoder make four times
+// their size and shrink that (RawLoader.Options.nearSize); shrunk from full
+// size, a 45 MP frame held its light over windows 37 pixels wide. One raw per
+// camera of the sample raws (not in the repository: skipped without them).
+do {
+    let folder = URL(fileURLWithPath: "Test Files/Test RAW files")
+    var cameras: [String: URL] = [:]
+    for url in ((try? FileManager.default.contentsOfDirectory(at: folder, includingPropertiesForKeys: nil)) ?? [])
+        .filter({ RawLoader.isRawFile($0) }).sorted(by: { $0.lastPathComponent < $1.lastPathComponent }) {
+        let tiff = RawLoader.metadata(of: url)?[kCGImagePropertyTIFFDictionary] as? [CFString: Any]
+        let model = (tiff?[kCGImagePropertyTIFFModel] as? String)?.trimmingCharacters(in: .whitespaces)
+            ?? url.lastPathComponent
+        if cameras[model] == nil { cameras[model] = url }
+    }
+    if cameras.isEmpty {
+        print("   skip no sample raws present")
+    } else {
+        var recipe = Recipe()
+        recipe.filmStock = "kodak_portra_400"
+        for (model, url) in cameras.sorted(by: { $0.key < $1.key }) {
+            for side in [512, 768] {
+                let plain = try RawLoader.load(url: url, options: RawLoader.Options(maxDimension: side))
+                var options = RawLoader.Options(maxDimension: side)
+                options.nearSize = true
+                let near = try RawLoader.load(url: url, options: options)
+                // the colour of the mid-tones, as the plain decode has them: red and
+                // blue over green, compared; the brightness is the metering's to
+                // match (the near decode of a Z 7 runs 3-5% darker, metered 0.04 EV up)
+                var sum = SIMD3<Double>(repeating: 0), plainSum = SIMD3<Double>(repeating: 0), n = 0.0
+                for y in 0..<min(near.height, plain.height) {
+                    for x in 0..<min(near.width, plain.width) {
+                        let i = (y * plain.width + x) * 4, j = (y * near.width + x) * 4
+                        let b = SIMD3(Double(plain.pixels[i]), Double(plain.pixels[i + 1]), Double(plain.pixels[i + 2]))
+                        guard b.min() > 0.02, b.max() < 0.8 else { continue }
+                        sum += SIMD3(Double(near.pixels[j]), Double(near.pixels[j + 1]), Double(near.pixels[j + 2]))
+                        plainSum += b
+                        n += 1
+                    }
+                }
+                let redOverGreen = (sum.x / sum.y) / (plainSum.x / plainSum.y)
+                let blueOverGreen = (sum.z / sum.y) / (plainSum.z / plainSum.y)
+                let ev = try RenderEngine.resolved(recipe, pixels: near.pixels, width: near.width, height: near.height).exposureEV
+                    - RenderEngine.resolved(recipe, pixels: plain.pixels, width: plain.width, height: plain.height).exposureEV
+                // the plain decode's floor can lose the long side's last pixel (5976 x 768/5976 = 767.99...)
+                check(abs(near.width - plain.width) <= 1 && abs(near.height - plain.height) <= 1 && n > 1000
+                          && abs(redOverGreen - 1) < 0.015 && abs(blueOverGreen - 1) < 0.015 && abs(ev) < 0.06,
+                      String(format: "%@ at %d: %dx%d as %dx%d, red/green %.4f, blue/green %.4f, metered %+.3f EV",
+                             model, side, near.width, near.height, plain.width, plain.height, redOverGreen, blueOverGreen, ev))
+            }
+        }
+    }
+}
+
+print("an export writes every pixel as one loop over them wrote it")
+do {
+    let w = 333, h = 211
+    var state: UInt32 = 7
+    func noise() -> Float { state = state &* 1664525 &+ 1013904223; return Float(state >> 8) / 16777216 }
+    var px = [Float](repeating: 1, count: w * h * 4)
+    for i in 0..<(w * h) { for c in 0..<3 { px[i * 4 + c] = noise() * 1.4 - 0.2 } }
+    func srgb(_ v: Float) -> Float { v <= 0.0031308 ? v * 12.92 : 1.055 * pow(v, 1 / 2.4) - 0.055 }
+    let dir = FileManager.default.temporaryDirectory.appendingPathComponent("flx-checks-encode-\(getpid())")
+    try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+    defer { try? FileManager.default.removeItem(at: dir) }
+    for (format, bits) in [(Exporter.Format.png, 8), (.tiff16, 16)] {
+        let url = dir.appendingPathComponent("noise.\(format.fileExtension)")
+        try Exporter.write(linear: px, width: w, height: h, to: url, format: format, colorSpace: "sRGB")
+        guard let source = CGImageSourceCreateWithURL(url as CFURL, nil),
+              let image = CGImageSourceCreateImageAtIndex(source, 0, nil),
+              let data = image.dataProvider?.data, let bytes = CFDataGetBytePtr(data) else {
+            check(false, "the \(bits)-bit export could not be read back"); continue
+        }
+        let step = image.bitsPerPixel / 8, row = image.bytesPerRow
+        var wrong = 0
+        for y in 0..<h { for x in 0..<w { for c in 0..<3 {
+            let v = min(max(srgb(max(px[(y * w + x) * 4 + c], 0)), 0), 1)
+            let at = bytes + y * row + x * step + c * (bits / 8)
+            let got = bits == 8 ? Int(at.pointee)
+                : Int(UInt16(at.pointee) | UInt16((at + 1).pointee) << 8)
+            if got != (bits == 8 ? Int(UInt8(v * 255 + 0.5)) : Int(UInt16(v * 65535 + 0.5))) { wrong += 1 }
+        } } }
+        check(wrong == 0, "the \(bits)-bit export: \(wrong) of \(w * h * 3) values unlike one loop's")
+    }
+}
+
+print("a full-size export prints the same with its decode let go before the render")
+// printFullSize decodes in a Core Image context of its own, lets the pixels
+// go once uploaded and the renderer before the file is written; the same
+// picture made with everything held to the end, through the shared context,
+// writes the same bytes. Same sample raw as above.
+do {
+    let sample = URL(fileURLWithPath: "Test Files/Test RAW files/DSC_0871.NEF")
+    if FileManager.default.fileExists(atPath: sample.path) {
+        let dir = FileManager.default.temporaryDirectory.appendingPathComponent("flx-checks-export-\(getpid())")
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: dir) }
+        var recipe = Recipe()
+        recipe.filmStock = "kodak_portra_400"
+        var options = RawLoader.Options(maxDimension: 2560)
+        let proxy = try RawLoader.load(url: sample, options: options)
+        let resolved = try RenderEngine.resolved(recipe, pixels: proxy.pixels, width: proxy.width, height: proxy.height)
+        options.maxDimension = nil
+        let made = dir.appendingPathComponent("made.tif"), held = dir.appendingPathComponent("held.tif")
+        try DocumentModel.printFullSize(sample, options: options, resolved: resolved, to: made, format: .tiff16)
+        try autoreleasepool {
+            let full = try RawLoader.load(url: sample, options: options)
+            let renderer = try Renderer()
+            renderer.setImage(full.pixels, width: full.width, height: full.height)
+            renderer.grainSeed = Renderer.grainSeed(for: sample)
+            _ = try renderer.render(setup: RenderSetupBuilder.build(recipe: resolved, exposureEV: Float(resolved.exposureEV)),
+                                    recipe: resolved)
+            _ = try Exporter.write(linear: renderer.readLinear()!, width: Int(renderer.outputSize.width),
+                                   height: Int(renderer.outputSize.height), to: held, format: .tiff16,
+                                   colorSpace: resolved.outputColorSpace, metadata: RawLoader.metadata(of: sample),
+                                   provenance: Exporter.Provenance(recipe: resolved))
+        }
+        check(FileManager.default.contentsEqual(atPath: made.path, andPath: held.path),
+              "the export's file is the one made with everything held")
+    } else {
+        print("   skip DSC_0871.NEF not present")
+    }
+}
+
 print("a print exported with a long edge: made smaller in linear light, never enlarged, without ringing")
 do {
     let sizes: [(given: (Int, Int, Int?), want: (Int, Int))] = [

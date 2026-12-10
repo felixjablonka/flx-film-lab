@@ -4,6 +4,7 @@
 #include "Presets.h"
 #include "EditHistory.h"
 #include "FolderBrowser.h"
+#include "PrintGate.h"
 #include "ImageLibrary.h"
 #include "Recipe.h"
 #include "RenderEngine.h"
@@ -230,6 +231,7 @@ public:
 
     // MARK: the folder, flags and batches
     FolderBrowser &browser() { return m_browser; }
+    const AppData &data() const { return m_data; }
     ImageLibrary &library() { return m_library; }
     // A folder's pictures in the sidebar, and the first of them on screen,
     // unless the picture on screen is one of them.
@@ -369,6 +371,8 @@ private:
     // waits for that decode rather than starting another of the same picture
     // beside it, which slowed both.
     std::optional<DecodeKey> m_decodingAhead;
+    std::shared_ptr<PrintGate> m_printGate;
+    void updatePrintGate();
     int m_awaitingAhead = 0;
     bool m_applyingEdits = false;
     double m_lastMilliseconds = 0;

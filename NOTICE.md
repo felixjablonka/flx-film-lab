@@ -20,8 +20,13 @@ at each one:
   `model/color_filters.py`)
 - the print scan and viewing transform (`runtime/stages/scanning.py`)
 - in-emulsion scatter and back-reflection halation (`model/diffusion.py`)
-- the Poisson–Binomial grain particle model (`model/grain.py`)
 - Mitchell–Netravali LUT interpolation (`utils/fast_interp_lut.py`)
+
+Its grain model's particle counting (`model/grain.py`) is used when the packs
+are baked (`tools/bake/grain.py`): it shares each density's grain between a
+film's emulsion layers, and gives slides and black-and-white films, whose
+sheets plot no granularity curve, the course of their grain with density. The
+grain itself is FLX Film Lab's, from each stock's datasheet (item 3 below).
 
 spektrafilm is GPLv3, and its author states that derivative work includes
 software directly inspired by its methods. FLX Film Lab is therefore GPLv3.
@@ -30,15 +35,32 @@ Film modelling powered by `spektrafilm`.
 
 ### Profile data — CC BY-SA 4.0
 
-The contents of `FLXFilmLab/Resources/packs/` are derived from spektrafilm's
-profile JSONs and spectral LUTs, which are licensed **CC BY-SA 4.0**
-(`packs/LICENSE-CC-BY-SA-4.0.txt`). They are redistributed here in a
-re-serialised binary/JSON form for the Metal engine; the underlying measurements
-and fits are unchanged. Attribution: spektrafilm profiles by Andrea Volpato.
+The film and paper data in `FLXFilmLab/Resources/packs/` is licensed
+**CC BY-SA 4.0** (`packs/LICENSE-CC-BY-SA-4.0.txt`; the same text is
+`profiles/LICENSE-CC-BY-SA-4.0.txt`). The packs hold each profile re-serialised
+for the engine, with what it reads of spektrafilm's spectral data: its
+upsampling tables, baked for each stock into the `.tclut` files, and its
+filters and illuminants (`shared.json`). The profiles come from two places:
 
-The profiles were built from published manufacturer datasheets (Kodak,
-Fujifilm), scientific publications, and public reflectance datasets — see the
-`metadata.datasource` field inside each pack.
+- **spektrafilm's own profiles, by Andrea Volpato**: 14 film stocks (Kodak
+  Portra 160, 400 and 800 with Portra 800's two pushes, Ektar 100, Gold 200,
+  Ultramax 400, the four Vision3 stocks and Verita 200D, and Fujifilm C200,
+  Pro 400H and X-TRA 400) and all eight of its print stocks, baked from
+  spektrafilm at 3bb2c2d. Their curves, spectra and couplers are spektrafilm's.
+  What this app changes in them is listed below: every stock's grain is FLX
+  Film Lab's (item 3), Gold 200 and Ultramax 400 suggest another paper
+  (item 14), and Vision3 200T and 500T are balanced for 3200 K (item 16).
+- **Profiles by Felix Jablonka, author of FLX Film Lab** (`profiles/`): the
+  other 57, built here from the manufacturers' published data, in
+  spektrafilm's profile format and for its film model, taking values from its
+  profiles where a sheet gives none. Each profile's `datasource` names them
+  (items 10, 11, 15, 17 and 18). They are CC BY-SA 4.0, as spektrafilm's
+  profiles are.
+
+Attribution: spektrafilm profiles by Andrea Volpato
+(<https://github.com/andreavolpato/spektrafilm>); FLX Film Lab profiles by Felix
+Jablonka (<https://github.com/felixjablonka/flx-film-lab>). The datasheets are
+listed under *Manufacturer datasheets* below.
 
 ## NegPy
 
@@ -80,20 +102,29 @@ FLX Film Lab is *not* a faithful reproduction:
    below one pixel at any real output size. Back-reflection halation — the
    visible part — keeps its exact per-channel strengths and sqrt(k) bounce
    widths.
-3. **Grain** implements the single-layer Poisson–Binomial particle model
-   (spektrafilm's `sublayers_active = False` path), softened by its `blur`
-   (0.65 px) as agx softens it — but only the grain is softened, not the image
-   under it, so turning grain on costs no sharpness. The three-sub-layer
-   refinement and the dye-cloud micro-structure are not ported yet. Its effect
-   on the *average* colour is taken back out: the grain-free print is rendered
-   too, and each pixel is scaled so that its neighbourhood (a 3 px Gaussian)
-   holds the grain-free light. Grain drawn per pixel is noisier the smaller the
-   pixel, and through the nonlinear print and scan that noise shifted the mean
-   colour with resolution — a full-size export came out cooler and lighter
-   than the preview. The measured curves are large-area densities with grain
-   already in them, so the grain-free mean is also the faithful one. The
-   correction is a gain rather than an offset because an offset pushed the dark
-   channel of saturated colours below zero, where every file clips it.
+3. **Grain is FLX Film Lab's own, from each stock's datasheet**
+   (`tools/bake/grain.py`), spektrafilm's stocks included, where spektrafilm
+   gives every colour stock the same grain, set by eye. Each sheet's diffuse
+   RMS granularity (for Kodak's colour negatives for stills, its Print Grain
+   Index) sets the level; Kodak's per-layer curves for Vision3 and EXR set the
+   course with density, which every other colour negative follows, and slides
+   and black-and-white films take theirs from spektrafilm's particle counting
+   (see above). It is drawn per emulsion layer, fast, medium and slow, as
+   Selwyn's law has it: each pixel draws noise of the variance its area on the
+   film calls for, spread over the layer's dye clouds or silver clumps, which
+   are micrometres in size whatever the pixel pitch. spektrafilm's
+   Poisson–Binomial particle draw is not used. The grain's effect on the
+   *average* colour is taken back out: the grain's mirror image (the clean
+   density less the grain) is printed too, the mean of the two prints holds the
+   shift and none of the texture, and each pixel is scaled so that its
+   neighbourhood of that mean (a 3 px Gaussian) holds the grain-free light.
+   Grain drawn per pixel is noisier the smaller the pixel, and through the
+   nonlinear print and scan that noise shifted the mean colour with resolution —
+   a full-size export came out cooler and lighter than the preview. The
+   measured curves are large-area densities with grain already in them, so the
+   grain-free mean is also the faithful one. The correction is a gain rather
+   than an offset because an offset pushed the dark channel of saturated
+   colours below zero, where every file clips it.
 4. **Toe and shoulder** are exponential-reach lifts of the paper-black ceiling
    and paper-white floor, not NegPy's softplus knees. NegPy draws its own
    straight line and adds knees to it; here the paper curve already carries its
@@ -253,8 +284,10 @@ FLX Film Lab is *not* a faithful reproduction:
    a one-channel pipeline; the Double-X and 2302 here are built from Kodak's
    sheets, not from those. Here a silver layer is carried as three identical channels a third
    each, so the three-layer engine renders it unchanged and neutral by
-   construction, with grain drawn once for all three. These profiles copy no
-   agx data, only its format. Choices the datasheets leave open: mid-grey sits
+   construction, with grain drawn once for all three. The films copy no agx
+   data, only its format and model; the papers' printing level is set against
+   agx's Portra Endura, and 2302's against its 2383 (below). Choices the
+   datasheets leave open: mid-grey sits
    1.007 decades over the ISO speed point; film curves continue at their final
    gradient for 0.8 decades past the plotted range; Ilford's wedge spectrograms
    are read as relative log sensitivity rather than as tungsten-weighted, which
@@ -559,6 +592,11 @@ which the installer puts beside the app in `licenses/`:
 - **Lensfun's lens database**, CC BY-SA 3.0, for lens correction where a
   camera's own file gives none. The port reads it with its own code, not
   Lensfun's library.
+- **darktable's camera noise profiles**
+  (`windows/third_party/darktable/noiseprofiles.json`, from darktable at
+  19b8bd7), GPL-3.0: the measured noise of 440 camera models, which holds the
+  noise reduction's and sharpening's measure of a picture's noise to its
+  camera's. The port reads them with its own code, not darktable's library.
 - **Apple's colour per camera** (`windows/engine/data/apple-colour.json`):
   measured from macOS's own RAW decoding of raw.pixls.us's sample files
   (CC0, a few CC BY-NC-SA, used only to measure; no sample is in the

@@ -45,11 +45,17 @@ struct SamplesBlock {
 struct NoiseBlock {
     F4 noise;
 };
+struct ChromaBlock {
+    F4 noise, chroma;
+};
+struct SharpenBlock {
+    F4 noise, bands;
+};
 struct BoxBlock {
     I4 params;
 };
 struct BlurBlock {
-    float taps[8];
+    float taps[16];
     I4 params;
 };
 struct LensBlock {
@@ -79,7 +85,6 @@ QShader shader(const char *kernel)
 
 F4 f4(float3 v, float w = 0) { return {v.x, v.y, v.z, w}; }
 F4 noiseOf(const Noise &n) { return {float(n.a), float(n.b), 0, 0}; }
-
 // How many noise samples a plane of `n` pixels has along an axis: from 1, in
 // steps, short of the last
 int sampleCount(int n) { return n >= 3 ? (n - 3) / kNoiseStep + 1 : 0; }
@@ -230,8 +235,8 @@ void GpuDecoder::blurAxis(QRhiTexture *from, QRhiTexture *to, const std::vector<
                           QRhiTexture *aux)
 {
     BlurBlock block{};
-    if (taps.size() > 8 || taps.size() % 2 == 0)
-        fail("a blur of more than 7 taps, or of an even number");
+    if (taps.size() > 15 || taps.size() % 2 == 0)
+        fail("a blur of more than 15 taps, or of an even number");
     std::copy(taps.begin(), taps.end(), block.taps);
     block.params = {int32_t(taps.size() / 2), axis, mode, 0};
     pass("raw_blur", {input(0, from), input(1, aux ? aux : from), output(2, to), B::uniformBuffer(3, kCompute, uniform(block))},
@@ -261,6 +266,15 @@ DecodedPicture GpuDecoder::decode(DecodePlan &&plan, double *seconds)
                                       QRhiSampler::ClampToEdge, QRhiSampler::ClampToEdge));
     if (!m_nearest->create())
         fail("cannot make a sampler");
+    // the colour noise's size against the luminance's, while the plan is whole
+    PictureNoise noise, model;
+    if (!plan.options.cameraRGB && (plan.options.colourNoiseReduction || plan.options.sharpening))
+        frameNoiseRatios(plan, noise);
+    const bool modelled = !plan.options.cameraRGB && plan.sensorNoise[0] >= 0;
+    if (modelled) {
+        model = sensorNoise(plan, plan.sensorNoise[0], plan.sensorNoise[1]);
+        scaleNoise(model, plan.sensorNoiseScale);
+    }
     DecodedPicture result = std::move(plan.result);
     const DecodeOptions &options = plan.options;
     const int w = plan.width, h = plan.height;
@@ -318,7 +332,6 @@ DecodedPicture GpuDecoder::decode(DecodePlan &&plan, double *seconds)
          full);
     const bool repair = options.falseColour || options.colourNoiseReduction;
     const bool detail = !options.cameraRGB && (repair || options.sharpening);
-    PictureNoise noise;
     const QSize halfSize((w + 1) / 2, (h + 1) / 2);
     const QSize fullGrid(sampleCount(w), sampleCount(h)), halfGrid(sampleCount(halfSize.width()), sampleCount(halfSize.height()));
     if (detail && !fullGrid.isEmpty() && !halfGrid.isEmpty()) {
@@ -342,6 +355,14 @@ DecodedPicture GpuDecoder::decode(DecodePlan &&plan, double *seconds)
         };
         noise.full = fit(fullBack, fullGrid);
         noise.half = fit(halfBack, halfGrid);
+        result.measuredNoise[0] = noise.full.a;
+        result.measuredNoise[1] = noise.full.b;
+        result.measuredNoise[2] = noise.half.a;
+        result.measuredNoise[3] = noise.half.b;
+        if (modelled) {
+            noise.full = cappedNoise(noise.full, model.full);
+            noise.half = cappedNoise(noise.half, model.half);
+        }
         result.noise[0] = noise.full.a;
         result.noise[1] = noise.full.b;
         result.noise[2] = noise.half.a;
@@ -361,46 +382,58 @@ DecodedPicture GpuDecoder::decode(DecodePlan &&plan, double *seconds)
         done();
     }
     if (detail && options.colourNoiseReduction) {
-        // as RawDetail's: a window of 5 x 5 at half size on a picture 6000 wide
-        const int r = std::max(1, int(std::lround(2.0 * std::max(w, h) / 6000)));
+        // as RawDetail's: a window of 7 x 7 at half size on a picture 6000 wide
+        const int r = std::max(1, int(std::lround(3.0 * std::max(w, h) / 6000)));
+        const ChromaBlock chroma{{float(noise.half.a), float(noise.half.b), kChromaEdge, kChromaKeep},
+                                 {noise.chroma[0], noise.chroma[1], 0, 0}};
+        const NoiseBlock fullNoise{noiseOf(noise.full)};
         QRhiTexture *guide = texture(R, full, true);
         pass("raw_cnr_guide", {input(0, current), output(1, guide)}, full);
         QRhiTexture *first = texture(RGBA, halfSize, true), *second = texture(RGBA, halfSize, true);
         QRhiTexture *scratch = texture(RGBA, halfSize, true), *meanFirst = texture(RGBA, halfSize, true);
         QRhiTexture *meanSecond = texture(RGBA, halfSize, true), *ab = texture(RGBA, halfSize, true);
-        QRhiTexture *meanAb = texture(RGBA, halfSize, true);
+        QRhiTexture *meanAb = texture(RGBA, halfSize, true), *keep = texture(RGBA, halfSize, true);
+        QRhiTexture *meanKeep = texture(RGBA, halfSize, true);
         pass("raw_cnr_half", {input(0, current), input(1, guide), output(2, first), output(3, second)}, halfSize);
         boxMean(first, meanFirst, scratch, r);
         boxMean(second, meanSecond, scratch, r);
         pass("raw_cnr_ab", {input(0, meanFirst), input(1, meanSecond), output(2, ab),
-                            B::uniformBuffer(3, kCompute, uniform(NoiseBlock{noiseOf(noise.half)}))}, halfSize);
+                            B::uniformBuffer(3, kCompute, uniform(chroma)), output(4, keep)}, halfSize);
         boxMean(ab, meanAb, scratch, r);
-        pass("raw_cnr_apply", {input(0, meanAb), input(1, guide), output(2, spare), input(3, current)}, full);
+        boxMean(keep, meanKeep, scratch, r);
+        pass("raw_cnr_apply", {input(0, meanAb), input(1, guide), output(2, spare), input(3, current),
+                               B::uniformBuffer(4, kCompute, uniform(fullNoise)), input(5, meanKeep)}, full);
         done();
     }
     if (detail && options.sharpening) {
-        QRhiTexture *observed = texture(R, full, true), *luminance = texture(R, full, true);
-        QRhiTexture *estimate = texture(R, full, true), *next = texture(R, full, true);
-        QRhiTexture *scratch = texture(R, full, true), *ratio = texture(R, full, true);
-        QRhiTexture *mean = texture(R, full, true), *energy = texture(R, full, true);
-        pass("raw_sharp_luma", {input(0, current), output(1, observed), output(2, luminance), output(3, estimate)}, full);
-        // Richardson-Lucy, as sharpenCapture's defaults
-        const std::vector<float> gauss = sharpeningKernel(0.7f), box3 = {1 / 3.0f, 1 / 3.0f, 1 / 3.0f};
-        for (int k = 0; k < 10; ++k) {
-            blurAxis(estimate, scratch, gauss, 0, 0, nullptr);
-            blurAxis(scratch, ratio, gauss, 1, 1, observed);
-            blurAxis(ratio, scratch, gauss, 0, 0, nullptr);
-            blurAxis(scratch, next, gauss, 1, 2, estimate);
-            std::swap(estimate, next);
-        }
-        blurAxis(observed, scratch, box3, 0, 0, nullptr);
-        blurAxis(scratch, mean, box3, 1, 0, nullptr);
-        pass("raw_sharp_energy", {input(0, observed), input(1, mean), output(2, ratio)}, full);
-        blurAxis(ratio, scratch, box3, 0, 0, nullptr);
-        blurAxis(scratch, energy, box3, 1, 0, nullptr);
-        pass("raw_sharp_apply", {input(0, current), input(1, observed), input(2, luminance), input(3, estimate),
-                                 input(4, mean), input(5, energy), output(6, spare),
-                                 B::uniformBuffer(7, kCompute, uniform(NoiseBlock{noiseOf(noise.full)}))}, full);
+        // as RawDetail's sharpenCapture
+        QRhiTexture *luminance = texture(R, full, true), *scratch = texture(R, full, true);
+        QRhiTexture *fine = texture(R, full, true), *wide = texture(R, full, true), *level = texture(R, full, true);
+        pass("raw_sharp_luma", {input(0, current), output(1, luminance)}, full);
+        const std::vector<float> kFine = detailGaussian(kSharpenFine), kWide = detailGaussian(kSharpenWide),
+                                 kLevel = detailGaussian(kSharpenLevel);
+        blurAxis(luminance, scratch, kFine, 0, 0, nullptr);
+        blurAxis(scratch, fine, kFine, 1, 0, nullptr);
+        blurAxis(luminance, scratch, kWide, 0, 0, nullptr);
+        blurAxis(scratch, wide, kWide, 1, 0, nullptr);
+        blurAxis(luminance, scratch, kLevel, 0, 0, nullptr);
+        blurAxis(scratch, level, kLevel, 1, 0, nullptr);
+        // the regional means before, at quarter size
+        const QSize quarter((w + 3) / 4, (h + 3) / 4);
+        QRhiTexture *blocks = texture(RGBA, quarter, true), *qScratch = texture(RGBA, quarter, true);
+        QRhiTexture *before = texture(RGBA, quarter, true), *after = texture(RGBA, quarter, true);
+        pass("raw_sharp_blocks", {input(0, current), output(1, blocks)}, quarter);
+        boxMean(blocks, before, qScratch, 1);
+        const SharpenBlock sharpen{{float(noise.full.a), float(noise.full.b), kSharpenCore, kSharpenAmount},
+                                   {noise.bands[0], noise.bands[1], kSharpenFloor, 0}};
+        pass("raw_sharp_apply", {input(0, current), input(1, luminance), input(2, fine), input(3, wide), input(4, level),
+                                 output(5, spare), B::uniformBuffer(6, kCompute, uniform(sharpen))},
+             full);
+        done();
+        // and after, then each channel's put back
+        pass("raw_sharp_blocks", {input(0, current), output(1, blocks)}, quarter);
+        boxMean(blocks, after, qScratch, 1);
+        pass("raw_sharp_means", {input(0, current), input(1, before), input(2, after), output(3, spare)}, full);
         done();
     }
     const Distortion &lens = result.distortion;

@@ -1,6 +1,6 @@
 cmake_minimum_required(VERSION 3.21)
 # the Mac release this port matches
-project(flx_film_lab_win VERSION 2.3.0 LANGUAGES CXX)
+project(flx_film_lab_win VERSION 2.4.0 LANGUAGES CXX)
 
 set(CMAKE_CXX_STANDARD 20)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
@@ -145,8 +145,9 @@ set(RAW_KERNELS
     engine/shaders/raw_cnr_apply.comp
     engine/shaders/raw_sharp_luma.comp
     engine/shaders/raw_blur.comp
-    engine/shaders/raw_sharp_energy.comp
     engine/shaders/raw_sharp_apply.comp
+    engine/shaders/raw_sharp_blocks.comp
+    engine/shaders/raw_sharp_means.comp
     engine/shaders/raw_lens.comp
     engine/shaders/raw_turn.comp
     engine/shaders/raw_lanczos.comp
@@ -154,6 +155,7 @@ set(RAW_KERNELS
 )
 qt_add_executable(flxport-decode tools/port-decode/main.cpp engine/RawUnpackRawSpeed.cpp engine/RawUnpackLibRaw.cpp
     engine/RawDecoder.cpp engine/RawDetail.cpp engine/GpuDecoder.cpp engine/AppleColour.cpp engine/LensCorrection.cpp
+    engine/NoiseProfiles.cpp
     engine/Dump.cpp)
 set_target_properties(flxport-decode PROPERTIES MACOSX_BUNDLE OFF WIN32_EXECUTABLE OFF)
 target_include_directories(flxport-decode PRIVATE engine)
@@ -177,6 +179,10 @@ endif()
 # next to the programs: the lens correction's, where a camera has no data of
 # its own. The port reads it itself (LensCorrection); Lensfun's library is
 # not used.
+# darktable's camera noise profiles (third_party/darktable, GPL-3.0), next to
+# the programs: the detail steps' model of a camera's noise (NoiseProfiles).
+# The port reads the file itself; darktable's code is not used.
+configure_file(third_party/darktable/noiseprofiles.json ${CMAKE_CURRENT_BINARY_DIR}/noiseprofiles.json COPYONLY)
 file(GLOB LENSFUN_DB CONFIGURE_DEPENDS ${CMAKE_CURRENT_SOURCE_DIR}/third_party/lensfun/data/db/*.xml)
 foreach(xml ${LENSFUN_DB})
     get_filename_component(name ${xml} NAME)
@@ -221,7 +227,8 @@ flx_tool(flxport-export tools/port-export/main.cpp)
 target_sources(flxport-export PRIVATE ${MOTION_SOURCES})
 target_link_libraries(flxport-export PRIVATE flx_ffmpeg)
 # the library's records hold clips' looks too (ImageLibrary), in the Mac's form
-target_sources(flxport-checks PRIVATE app/ImageLibrary.cpp app/AppSettings.cpp engine/RawDetail.cpp ${MOTION_SOURCES})
+target_sources(flxport-checks PRIVATE app/ImageLibrary.cpp app/AppSettings.cpp engine/RawDetail.cpp engine/NoiseProfiles.cpp
+               ${MOTION_SOURCES})
 target_link_libraries(flxport-checks PRIVATE flx_ffmpeg)
 target_compile_definitions(flxport-checks PRIVATE FLX_SOURCE_DIR="${CMAKE_CURRENT_SOURCE_DIR}")
 
@@ -261,7 +268,8 @@ set(APP_SOURCES
 )
 qt_add_executable(FLXFilmLab ${APP_SOURCES} ${ENGINE_SOURCES} ${MOTION_SOURCES}
     engine/RawUnpackRawSpeed.cpp engine/RawUnpackLibRaw.cpp engine/RawDecoder.cpp engine/RawDetail.cpp
-    engine/GpuDecoder.cpp engine/AppleColour.cpp engine/LensCorrection.cpp engine/AppleRendering.cpp)
+    engine/GpuDecoder.cpp engine/AppleColour.cpp engine/LensCorrection.cpp engine/AppleRendering.cpp
+    engine/NoiseProfiles.cpp)
 set_target_properties(FLXFilmLab PROPERTIES MACOSX_BUNDLE OFF WIN32_EXECUTABLE ON)
 # the version, for the program, Explorer and the installer (tools/pc/package.cmd)
 configure_file(app/version.h.in ${CMAKE_CURRENT_BINARY_DIR}/version.h)
@@ -304,6 +312,21 @@ foreach(f ${PACK_FILES})
     get_filename_component(name ${f} NAME)
     configure_file(${f} ${CMAKE_CURRENT_BINARY_DIR}/packs/${name} COPYONLY)
 endforeach()
+# The prints' cache key: what renders them, hashed (cmake/RenderFingerprint.cmake),
+# so an update that changes none of it keeps every print (ThumbnailStore's keyFor).
+file(GLOB FINGERPRINT_SOURCES CONFIGURE_DEPENDS engine/*.cpp engine/*.h engine/shaders/*.comp)
+set(FINGERPRINT_FILES ${FINGERPRINT_SOURCES} ${PACK_FILES}
+    ${CMAKE_CURRENT_SOURCE_DIR}/app/RenderEngine.cpp ${CMAKE_CURRENT_SOURCE_DIR}/app/RenderEngine.h)
+list(JOIN FINGERPRINT_FILES "\n" FINGERPRINT_LIST)
+file(WRITE ${CMAKE_CURRENT_BINARY_DIR}/generated/fingerprint-files.txt "${FINGERPRINT_LIST}\n")
+add_custom_command(OUTPUT ${CMAKE_CURRENT_BINARY_DIR}/generated/RenderFingerprint.h
+    COMMAND ${CMAKE_COMMAND} -DLIST=${CMAKE_CURRENT_BINARY_DIR}/generated/fingerprint-files.txt
+            -DOUT=${CMAKE_CURRENT_BINARY_DIR}/generated/RenderFingerprint.h
+            -P ${CMAKE_CURRENT_SOURCE_DIR}/cmake/RenderFingerprint.cmake
+    DEPENDS ${FINGERPRINT_FILES} ${CMAKE_CURRENT_SOURCE_DIR}/cmake/RenderFingerprint.cmake
+    COMMENT "Hashing what renders a print")
+target_sources(FLXFilmLab PRIVATE ${CMAKE_CURRENT_BINARY_DIR}/generated/RenderFingerprint.h)
+target_include_directories(FLXFilmLab PRIVATE ${CMAKE_CURRENT_BINARY_DIR}/generated)
 # On Windows, Qt's libraries and plugins beside the program, so it runs
 # from Explorer as well as from a shell with Qt on its PATH.
 if(WIN32)
@@ -321,7 +344,7 @@ endif()
 if(WIN32)
     install(TARGETS FLXFilmLab RUNTIME DESTINATION .)
     install(DIRECTORY ${CMAKE_CURRENT_BINARY_DIR}/packs ${CMAKE_CURRENT_BINARY_DIR}/lensfun DESTINATION .)
-    install(FILES ${CMAKE_CURRENT_BINARY_DIR}/cameras.xml DESTINATION .)
+    install(FILES ${CMAKE_CURRENT_BINARY_DIR}/cameras.xml ${CMAKE_CURRENT_BINARY_DIR}/noiseprofiles.json DESTINATION .)
     if(EXISTS ${CMAKE_CURRENT_BINARY_DIR}/apple-colour.json)
         install(FILES ${CMAKE_CURRENT_BINARY_DIR}/apple-colour.json DESTINATION .)
     endif()
@@ -342,6 +365,7 @@ if(WIN32)
     flx_licence(${CMAKE_CURRENT_SOURCE_DIR}/third_party/rawspeed/LICENSE "RawSpeed - LGPL-2.1.txt")
     flx_licence(${CMAKE_CURRENT_SOURCE_DIR}/third_party/pugixml/LICENSE.md "pugixml - MIT.md")
     flx_licence(${CMAKE_CURRENT_SOURCE_DIR}/third_party/lensfun/docs/cc-by-sa-3.0.txt "Lensfun database - CC BY-SA 3.0.txt")
+    flx_licence(${CMAKE_CURRENT_SOURCE_DIR}/third_party/darktable/README.md "darktable noise profiles - GPL-3.0 notice.md")
     flx_licence(${CMAKE_CURRENT_SOURCE_DIR}/third_party/lensfun/docs/lgpl-3.0.txt "Qt 6 - LGPL-3.0.txt")
     flx_licence(${FFMPEG_DIR}/LICENSE.txt "FFmpeg - LGPL-2.1.txt")
     flx_licence(${FFMPEG_DIR}/SOURCE.txt "FFmpeg - source.txt")

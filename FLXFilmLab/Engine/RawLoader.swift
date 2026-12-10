@@ -87,6 +87,13 @@ enum RawLoader {
         /// Longest edge of the decoded image. The interactive path renders a
         /// proxy; export decodes at native size.
         var maxDimension: Int?
+        /// Decoded near `maxDimension` by the RAW decoder itself (its scale
+        /// factor, `nearSizeFactor` times the size), then shrunk as any decode
+        /// is: a print for the sidebar or the grid. Shrunk from full size, a
+        /// frame held every pixel to its neighbourhood's light over a window
+        /// tens of pixels wide (37 at 512 from 45 MP): dearer than the
+        /// preview's decode, and on iPhone DNGs a lighter rectangle in places.
+        var nearSize = false
     }
 
     struct Decoded {
@@ -119,11 +126,21 @@ enum RawLoader {
         CGColorSpace(name: CGColorSpace.extendedLinearITUR_2020)
         ?? CGColorSpace(name: CGColorSpace.extendedLinearSRGB)!
 
-    private static let context = CIContext(options: [
-        .workingColorSpace: workingColorSpace,
-        .workingFormat: CIFormat.RGBAf,
-        .cacheIntermediates: false,
-    ])
+    /// How every decode's context is made: linear Rec.2020 in 32-bit float.
+    static var contextOptions: [CIContextOption: Any] {
+        [.workingColorSpace: workingColorSpace, .workingFormat: CIFormat.RGBAf, .cacheIntermediates: false]
+    }
+
+    private static let context = CIContext(options: contextOptions)
+
+    /// For a decode `nearSize`: how many times the size asked for the
+    /// decoder makes, the rest shrunk as any decode is, its light held. Four
+    /// times costs no more than once (the decoder's own work is most of it)
+    /// and keeps the highlights the metering reads: on 54 prints, sidebar
+    /// and grid, the exposure metered stayed within 0.044 EV of the decode
+    /// shrunk from full size (0.19 EV made at its size) and the colour
+    /// within 0.06 ΔE2000 (median, 9 x 9 means).
+    static let nearSizeFactor = 4
 
     static func isRawFile(_ url: URL) -> Bool {
         guard let type = UTType(filenameExtension: url.pathExtension.lowercased()) else {
@@ -142,13 +159,28 @@ enum RawLoader {
     /// wanted. Four bands decode the same pixels as one, to the byte, on the
     /// Z 7, iPhone, Leica and Ricoh files tried; eight differed by up to 2e-4.
     static func load(url: URL, options: Options, strips: Int = 4,
-                     between: (() -> Bool)? = nil) throws -> Decoded {
+                     between: (() -> Bool)? = nil, context given: CIContext? = nil) throws -> Decoded {
+        let context = given ?? Self.context
         let image: CIImage
         let isRaw = isRawFile(url)
 
         if isRaw, let filter = CIRAWFilter(imageURL: url) {
             configure(filter, options: options)
-            guard let output = filter.outputImage else { throw LoadError.unreadable(url) }
+            var size: CGSize?
+            if options.nearSize, let maxDimension = options.maxDimension, maxDimension > 0,
+               let full = filter.outputImage?.extent.size {
+                let long = max(full.width, full.height)
+                let decodeLong = CGFloat(maxDimension * nearSizeFactor)
+                if long > decodeLong {
+                    let scale = decodeLong / long
+                    filter.scaleFactor = Float(scale)
+                    // whole pixels only: the decoder's last row and column
+                    // are partly empty when the scaled size is fractional
+                    size = CGSize(width: (full.width * scale).rounded(.down), height: (full.height * scale).rounded(.down))
+                }
+            }
+            guard var output = filter.outputImage else { throw LoadError.unreadable(url) }
+            if let size { output = output.cropped(to: CGRect(origin: .zero, size: size)) }
             image = output
         } else if let loaded = CIImage(contentsOf: url, options: [.applyOrientationProperty: true]) {
             image = loaded

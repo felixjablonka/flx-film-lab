@@ -23,7 +23,7 @@ cd "$(dirname "$0")"
 
 APP_NAME="FLX Film Lab"
 # The version a release is built as; the release workflow sets it from the tag.
-VERSION="${VERSION:-2.3.0}"
+VERSION="${VERSION:-2.4.0}"
 # The binary inside the bundle, which refuse_if_running looks for.
 EXECUTABLE="FLXFilmLab"
 # The oldest macOS this is built to run on, on Apple Silicon only (since 1.1.2;
@@ -341,6 +341,17 @@ build_strict() {
   done
 }
 
+# What renders a print, as one hash: the engine's and the video path's
+# sources, the metering, the shaders and the film and paper packs. The
+# sidebar's and the grid's prints are cached under it (ThumbnailStore), so an
+# update re-makes them only when something that draws them has changed, not
+# with every version.
+render_fingerprint() {
+  { printf '%s\n' "${MOTION_CORE_SOURCES[@]}" FLXFilmLab/App/RenderEngine.swift
+    find FLXFilmLab/Resources/Shaders FLXFilmLab/Resources/packs -type f ! -name '.*'
+  } | LC_ALL=C sort | tr '\n' '\0' | xargs -0 shasum -a 256 | shasum -a 256 | cut -c1-16
+}
+
 build_app() {
   refuse_if_running "$APP_DIR" "$EXECUTABLE"
   echo "==> building $APP_NAME.app"
@@ -404,6 +415,7 @@ build_app() {
   <key>CFBundlePackageType</key><string>APPL</string>
   <key>CFBundleShortVersionString</key><string>$VERSION</string>
   <key>CFBundleVersion</key><string>1</string>
+  <key>FLXRenderFingerprint</key><string>$(render_fingerprint)</string>
   <key>LSMinimumSystemVersion</key><string>$DEPLOYMENT_TARGET</string>
   <key>NSHighResolutionCapable</key><true/>
   <key>NSSupportsAutomaticGraphicsSwitching</key><true/>

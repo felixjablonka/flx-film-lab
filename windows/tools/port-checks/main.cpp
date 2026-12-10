@@ -26,6 +26,7 @@
 #include "Motion.h"
 #include "Packs.h"
 #include "Provenance.h"
+#include "NoiseProfiles.h"
 #include "RawDetail.h"
 #include "Recipe.h"
 #include "Resampler.h"
@@ -43,6 +44,7 @@
 #include <QThread>
 
 #include <algorithm>
+#include <array>
 #include <cmath>
 #include <cstdio>
 #include <stdexcept>
@@ -915,19 +917,134 @@ void decoderDetailChecks()
         night[size_t(25) * n + x] = {0.3f, 0.12f, -0.6f};
     }
     std::vector<float3> before = night;
-    Noise quiet;
-    quiet.a = 1e-5;
-    quiet.b = 1e-6;
+    PictureNoise quiet;
+    quiet.full.a = quiet.half.a = 1e-5;
+    quiet.full.b = quiet.half.b = 1e-6;
     reduceColourNoise(night, n, n, quiet);
+    // below the pixel's own lowest, as a share of the three noise deviations
+    // it may go
     float worst = 0;
     for (size_t i = 0; i < night.size(); ++i) {
-        const float lowest = std::min({0.0f, before[i].x, before[i].y, before[i].z});
-        worst = std::min({worst, night[i].x - lowest, night[i].y - lowest, night[i].z - lowest});
+        const float3 &p = before[i];
+        const float lowest = std::min({0.0f, p.x, p.y, p.z});
+        const float slack = 3 * std::sqrt(quiet.full.variance(0.2627f * p.x + 0.6780f * p.y + 0.0593f * p.z));
+        worst = std::min({worst, (night[i].x - lowest) / slack, (night[i].y - lowest) / slack,
+                          (night[i].z - lowest) / slack});
     }
     char line[160];
-    std::snprintf(line, sizeof line, "the colour noise reduction takes no channel below black beside a lamp (worst %.2e)",
-                  worst);
-    check(worst > -1e-6f, line);
+    std::snprintf(line, sizeof line,
+                  "the colour noise reduction takes no channel below black beside a lamp, beyond the noise "
+                  "(worst %.2f of it)", -worst);
+    check(worst > -1.0001f, line);
+
+    // A dark wall at ISO 3200, its noise as large as its light: evened out, it
+    // keeps its colour. In the plain cube root its blue went towards zero
+    // (DSC_3708: blue over green 0.33 to 0.18, the wall green).
+    {
+        const int m = 160;
+        PictureNoise high;
+        high.half.a = 2.3e-4;           // DSC_3708's half size
+        high.full.a = 6.6e-5;
+        const float3 truth{0.0040f, 0.0026f, 0.0009f};
+        std::vector<float3> wall(size_t(m) * m);
+        uint32_t state = 12345;
+        auto gauss = [&] {
+            // Box-Muller, from a small LCG
+            auto next = [&] { state = state * 1664525u + 1013904223u; return (double(state >> 8) + 0.5) / 16777216.0; };
+            return float(std::sqrt(-2 * std::log(next())) * std::cos(6.283185307179586 * next()));
+        };
+        for (float3 &p : wall)
+            for (int c = 0; c < 3; ++c)
+                p[c] = truth[c] + float(std::sqrt(4e-4 * std::max(truth[c], 0.003f))) * gauss();
+        auto blueOverGreen = [&](const std::vector<float3> &v) {
+            double g = 0, b = 0;
+            for (const float3 &p : v) {
+                g += p.y;
+                b += p.z;
+            }
+            return b / g;
+        };
+        const double before = blueOverGreen(wall);
+        reduceColourNoise(wall, m, m, high);
+        const double after = blueOverGreen(wall);
+        std::snprintf(line, sizeof line, "a noisy dark wall keeps its colour: blue over green %.3f, %.3f before (%.3f true)",
+                      after, before, double(truth.z / truth.y));
+        check(std::abs(after / before - 1) < 0.01, line);
+    }
+
+    // darktable's noise profiles, as the build puts them beside the programs:
+    // found as darktable finds them, between ISOs linear
+    {
+        const std::string db = (QCoreApplication::applicationDirPath() + "/noiseprofiles.json").toStdString();
+        const NoiseProfileMatch at100 = darktableNoiseProfile(db, "Nikon", "Z f", 100);
+        const NoiseProfileMatch at125 = darktableNoiseProfile(db, "Nikon", "Z f", 125);
+        const NoiseProfileMatch at112 = darktableNoiseProfile(db, "Nikon", "Z f", 112.5);
+        std::snprintf(line, sizeof line, "darktable's profile for a Nikon Z f at ISO 100: a %.3e b %.3e (%s)", at100.a,
+                      at100.b, at100.camera.c_str());
+        check(at100.found && std::abs(at100.a / 5.042e-7 - 1) < 0.01, line);
+        check(at112.found && std::abs(at112.a - (at100.a + at125.a) / 2) < 1e-3 * at112.a,
+              "between two ISOs, a profile's a is linear in the ISO");
+        // the Z f's profiles run from ISO 50 to 204800
+        const NoiseProfileMatch low = darktableNoiseProfile(db, "Nikon", "Z f", 6),
+                                high = darktableNoiseProfile(db, "Nikon", "Z f", 3e6);
+        check(low.found && high.found && low.a == darktableNoiseProfile(db, "Nikon", "Z f", 50).a &&
+                  high.a == darktableNoiseProfile(db, "Nikon", "Z f", 204800).a,
+              "beyond the ISOs measured, a profile is the lowest's or the highest's");
+        check(darktableNoiseProfile(db, "NIKON CORPORATION", "z-f", 100).found,
+              "a camera is found whatever the case, spaces and punctuation of its names");
+        check(!darktableNoiseProfile(db, "Nikon", "Z 99", 100).found && !darktableNoiseProfile(db, "", "", 100).found,
+              "a camera darktable hasn't measured has no profile");
+        check(darktableNoiseProfile(db, "Fujifilm", "X-T5", 125).found && darktableNoiseProfile(db, "Canon", "EOS R6 Mark II", 800).found &&
+                  darktableNoiseProfile(db, "Sony", "ILCE-7M4", 3200).found,
+              "recent cameras of other makes have profiles");
+        // the ceiling: a measure over three times the model is brought down,
+        // its own shape kept; one under it is left
+        Noise model, textured, smooth;
+        model.a = 1e-5;
+        model.b = 1e-8;
+        textured.a = 2e-4;
+        textured.b = 0;
+        smooth.a = 2e-5;
+        smooth.b = 2e-8;
+        const Noise held = cappedNoise(textured, model), kept = cappedNoise(smooth, model);
+        std::snprintf(line, sizeof line, "a measure ten times a model is held to three times it, at a middle grey (%.2f)",
+                      held.variance(0.1f) / model.variance(0.1f));
+        check(std::abs(held.variance(0.1f) / model.variance(0.1f) - kSensorNoiseCap) < 1e-3 && held.b == 0, line);
+        check(kept.a == smooth.a && kept.b == smooth.b, "a measure within three times a model is left as it is");
+    }
+
+    // A texture of one colour, its light varying from pixel to pixel as
+    // leaves' do, with a little noise: the area's colour in linear light stays.
+    // In the cube roots it did not (DSC_0086, a forest at ISO 64: blue -5.8%).
+    {
+        const int m = 160;
+        PictureNoise low;
+        low.full.a = 2e-6;
+        low.half.a = 2e-6;
+        const float3 colour{0.30f, 0.20f, 0.06f};
+        std::vector<float3> leaves(size_t(m) * m);
+        uint32_t state = 777;
+        auto next = [&] { state = state * 1664525u + 1013904223u; return (double(state >> 8) + 0.5) / 16777216.0; };
+        for (float3 &p : leaves) {
+            const float light = float(0.05 + 1.9 * next() * next());
+            for (int c = 0; c < 3; ++c)
+                p[c] = colour[c] * light + float(0.002 * (next() - 0.5));
+        }
+        auto mean = [&](const std::vector<float3> &v) {
+            std::array<double, 3> sum{};
+            for (const float3 &p : v)
+                for (int c = 0; c < 3; ++c)
+                    sum[size_t(c)] += p[c];
+            return sum;
+        };
+        const std::array<double, 3> b0 = mean(leaves);
+        reduceColourNoise(leaves, m, m, low);
+        const std::array<double, 3> b1 = mean(leaves);
+        const double red = (b1[0] / b1[1]) / (b0[0] / b0[1]), blue = (b1[2] / b1[1]) / (b0[2] / b0[1]);
+        std::snprintf(line, sizeof line, "a textured area of one colour keeps its colour: red over green x%.4f, blue x%.4f",
+                      red, blue);
+        check(std::abs(red - 1) < 0.002 && std::abs(blue - 1) < 0.002, line);
+    }
 }
 
 int main(int argc, char **argv)

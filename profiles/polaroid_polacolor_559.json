@@ -1,10 +1,10 @@
 {
     "metadata": {
         "version": "0.3.2",
-        "copyright": "Copyright (c) 2026 Andrea Volpato. Licensed under CC BY-SA 4.0.",
+        "copyright": "Copyright (c) 2026 Felix Jablonka, author of FLX Film Lab (https://github.com/felixjablonka/flx-film-lab). Built from the manufacturer's published data, in the profile format of spektrafilm by Andrea Volpato (https://github.com/andreavolpato/spektrafilm) and for its film model; where it takes values from spektrafilm's profiles, the datasource names them.",
         "created": "2026-11-10",
-        "license": "spektrafilm profile by Andrea Volpato, licensed under CC BY-SA 4.0. Redistribution and derivatives must credit the author, link the project (https://github.com/andreavolpato/spektrafilm),preserve this license, and remain CC BY-SA 4.0.Modifications must be noted. Full text of the license and attribution requirements: https://github.com/andreavolpato/spektrafilm/blob/main/SPEKTRAFILM_LICENSE.txt.",
-        "citation": "If you use this profile in your work, please cite the spektrafilm project: https://github.com/andreavolpato/spektrafilm, see CITATION.cff for details.",
+        "license": "CC BY-SA 4.0 (https://creativecommons.org/licenses/by-sa/4.0/; the full text is in profiles/LICENSE-CC-BY-SA-4.0.txt), as spektrafilm's profiles are.",
+        "citation": "FLX Film Lab by Felix Jablonka, https://github.com/felixjablonka/flx-film-lab. Profile format and film model: spektrafilm by Andrea Volpato, https://github.com/andreavolpato/spektrafilm.",
         "datasource": "Characteristic curves and spectral sensitivities from Polaroid Corporation, Polacolor 559 Film Data Sheet and its Technical Data for T-88, T-108, T-669, T-669S, T-559, T-559S, T-59 and T-809 Instant Color Peel-Apart Films (1999), vector plots: the print's blue, green and red densities at 70 F (21 C), taken as Status A, converted into dye amounts. A positive and the print at once, seen by reflection. Mid-grey where the three read the sheet's reference density, 0.75 (18% grey on a print), on average, on the sheet's relative axis; the pack carries the sheet's prints at 55 F and 95 F (13 and 35 C) too, its cold and hot processing. The spectral sensitivities continue past their plotted ends at their own final gradients and are balanced so an 18% grey exposes every layer equally. The sheet plots no dye spectra and no base: the dyes are those of 'fujifilm_crystal_archive_typeii', of agx's slides and colour papers the set that views the sheet's 70 F greys most neutral, and the base is the print's D-min in them (R 0.12, G 0.15, B 0.16). No spectral adaptation window and no DIR couplers. Exposure frame (type, densitometer, lights) from 'kodak_ektachrome_100'."
     },
     "info": {

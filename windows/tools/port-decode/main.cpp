@@ -8,6 +8,7 @@
 //                  [--white-balance film|as-shot|daylight-d55|daylight|tungsten-3200|tungsten|custom] [--temperature K --tint T]
 //                  [--camera-rgb] [--sensor-frame] [--decoder rawspeed|libraw] [--no-profile]
 //                  [--no-lens-correction] [--lensfun-only] [--no-sharpening] [--no-colour-nr] [--no-moire]
+//                  [--near-size]
 //                  [--gpu [--backend metal|d3d12|d3d11|vulkan]]
 //
 // <out>.json beside the dump says what was decoded and how. --sensor-frame
@@ -100,6 +101,7 @@ int main(int argc, char **argv)
     const std::string camerasXml = (QCoreApplication::applicationDirPath() + "/cameras.xml").toStdString();
     const std::string appleColour = (QCoreApplication::applicationDirPath() + "/apple-colour.json").toStdString();
     const std::string lensfun = (QCoreApplication::applicationDirPath() + "/lensfun").toStdString();
+    const std::string noiseProfiles = (QCoreApplication::applicationDirPath() + "/noiseprofiles.json").toStdString();
     std::vector<std::string> args(argv + 1, argv + argc);
     auto take = [&](const std::string &name, int count) {
         std::vector<std::string> values;
@@ -170,6 +172,7 @@ int main(int argc, char **argv)
         options.camerasXml = camerasXml;
         options.appleColour = appleColour;
         options.lensfunDir = lensfun;
+        options.noiseProfiles = noiseProfiles;
         if (auto it = std::find(args.begin(), args.end(), "--no-lens-correction"); it != args.end()) {
             options.lensCorrection = false;
             args.erase(it);
@@ -200,6 +203,10 @@ int main(int argc, char **argv)
             options.decoder = v[0];
         if (auto v = take("--size", 1); !v.empty())
             options.maxDimension = std::stoi(v[0]);
+        if (auto it = std::find(args.begin(), args.end(), "--near-size"); it != args.end()) {
+            options.nearSize = true;
+            args.erase(it);
+        }
         if (auto v = take("--reference", 1); !v.empty())
             options.reference = v[0];
         if (auto v = take("--ev", 1); !v.empty())
@@ -218,6 +225,14 @@ int main(int argc, char **argv)
             options.cropWidth = std::stoi(v[2]);
             options.cropHeight = std::stoi(v[3]);
         }
+        // the detail steps' noise from a model of the sensor's (sensorNoise):
+        // printed, and nothing decoded
+        std::vector<std::string> sensorModel = take("--sensor-noise", 2);
+        // a model of the sensor's noise to hold the picture's measure to
+        if (auto v = take("--noise-model", 2); !v.empty()) {
+            options.sensorNoiseA = std::stod(v[0]);
+            options.sensorNoiseB = std::stod(v[1]);
+        }
         std::string backend = kDefaultBackend;
         if (auto v = take("--backend", 1); !v.empty())
             backend = v[0];
@@ -232,14 +247,26 @@ int main(int argc, char **argv)
         const auto start = std::chrono::steady_clock::now();
         double gpuSeconds = 0;
         DecodedPicture d;
-        if (gpu) {
+        DecodePlan plan = planDecode(args[0], options);
+        if (!sensorModel.empty()) {
+            std::vector<float> chroma;
+            const PictureNoise noise = sensorNoise(plan, std::stod(sensorModel[0]), std::stod(sensorModel[1]), &chroma);
+            std::printf("%.6e %.6e %.6e %.6e\n", noise.full.a, noise.full.b, noise.half.a, noise.half.b);
+            PictureNoise ratio;
+            frameNoiseRatios(plan, ratio);
+            std::printf("over the luminance's measure: the chroma's noise R - Y %.3f, B - Y %.3f; the sharpening's "
+                        "bands %.3f, %.3f\n", ratio.chroma[0], ratio.chroma[1], ratio.bands[0], ratio.bands[1]);
+            return 0;
+        }
+        // as the app does: a binned print on the CPU, else where --gpu says
+        if (gpu && binning(plan) == 0) {
             std::unique_ptr<QRhi> rhi = makeRhi(QString::fromStdString(backend));
             if (!rhi)
                 throw std::runtime_error("cannot start " + backend);
             GpuDecoder decoder(rhi.get());
-            d = decoder.decode(planDecode(args[0], options), &gpuSeconds);
+            d = decoder.decode(std::move(plan), &gpuSeconds);
         } else {
-            d = decodeRaw(args[0], options);
+            d = decodePlan(std::move(plan));
         }
         const double seconds = std::chrono::duration<double>(std::chrono::steady_clock::now() - start).count();
         writeDump(QString::fromStdString(args[1]), d.pixels.width, d.pixels.height, 4, d.pixels.floats.data());
@@ -251,6 +278,8 @@ int main(int argc, char **argv)
             {"upright", options.upright}, {"cameraRGB", options.cameraRGB}, {"profiled", d.profiled},
             {"gpu", gpu ? QJsonValue(QString::fromStdString(backend)) : QJsonValue(false)},
             {"noise", QJsonArray{d.noise[0], d.noise[1], d.noise[2], d.noise[3]}},
+            {"measuredNoise", QJsonArray{d.measuredNoise[0], d.measuredNoise[1], d.measuredNoise[2], d.measuredNoise[3]}},
+            {"noiseModel", QString::fromStdString(d.noiseModel)},
             {"temperature", d.temperature}, {"tint", d.tint},
             {"decoderCrop", QJsonArray{m.cropLeft, m.cropTop, m.cropWidth, m.cropHeight}},
             {"crop", QJsonArray{d.cropLeft, d.cropTop, d.cropWidth, d.cropHeight}},

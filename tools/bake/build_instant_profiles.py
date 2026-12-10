@@ -62,6 +62,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 import build_bw_profiles as bw  # noqa: E402
 import build_profiles as bp  # noqa: E402
 import polaroid_sheets as ps  # noqa: E402
+import profile_credits  # noqa: E402
 
 from spektrafilm.profiles.io import (  # noqa: E402
     DensityCurvesModel, Profile, ProfileData, ProfileInfo, _json_safe, profile_to_dict,
@@ -320,6 +321,8 @@ def polacolor_profile(dyes_stock: str) -> tuple[Profile, dict]:
         f"(type, densitometer, lights) from '{POLACOLOR_FRAME}'."
     )
     profile.metadata.created = CREATED
+    # the frame donor's credit came with the clone: this one is built here
+    profile_credits.apply(profile.metadata)
 
     variants = []
     for t in TEMPERATURES_C:

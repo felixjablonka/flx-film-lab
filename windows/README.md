@@ -144,6 +144,15 @@ through Qt Network and Windows' own TLS), duplicates (`app/Duplicates.h`, with
 the Mac's sidecar and export names) and the grid to cull a folder in
 (`app/FolderGrid`), as the Mac's.
 
+Followed to the Mac's 2.4.0: prints kept through updates
+(`cmake/RenderFingerprint.cmake`, which hashes what renders a print as the
+Mac's build.sh does) and made after the picture being edited
+(`app/PrintGate.h`), from the RAW's mosaic binned to about four times their
+size on the CPU (`DecodeOptions::nearSize`: 0.35 s at 45 MP on the PC, from
+0.92 s). The port's own detail steps are new as well: colour noise reduction
+in linear light, sharpening matched to Apple's, darktable's noise profiles as
+a ceiling on the noise measured, and lens correction by Lanczos-3 (below).
+
 Past 12 MP the intermediates are half precision, as the Mac's. The shaped
 print (`apply_geometry`), dodge & burn (MaskRasterizer) and Glow's effects
 (Core Image kernels on the Mac) are ported with the app (below), and the RAW
@@ -393,7 +402,8 @@ The package (`cmake --install`, by `tools/pc/package.cmd`) is the program
 with Qt's libraries and plugins (windeployqt; of Qt Multimedia its library
 alone, not its media plugins or Qt's own FFmpeg), the Visual C++ runtime and
 FFmpeg's libraries beside it, the film packs, Apple's colour per camera,
-Lensfun's database, RawSpeed's camera list, and `licenses/`. The installer
+Lensfun's database, RawSpeed's camera list, darktable's noise profiles, and
+`licenses/`. The installer
 (`tools/pc/installer.iss`, Inno Setup 7) installs it for the person running
 it, without administrator rights, or for everyone if chosen; it adds the
 Start menu entry and offers the app in Explorer's Open with for RAW, JPEG,
@@ -742,19 +752,35 @@ the film's grain is the texture. So the port, by default:
 
 - **suppresses false colour**: R - G and B - G each through a 3x3 median,
   once (Freeman's method);
-- **reduces colour noise**: a guided filter (He, Sun and Tang) on the chroma
-  of the channels' cube roots, guided by their luminance, so the chroma
+- **reduces colour noise**: a guided filter (He, Sun and Tang) on the chroma,
+  R - Y and B - Y in linear light, guided by the luminance Y, so the chroma
   follows the luminance's edges and is evened out between them. It runs at
-  half size, as in their fast variant, over some 10 x 10 pixels of a 24 MP
-  picture, and an edge is anything over three times the noise. It never
-  takes a channel below black, or below where the pixel had it: beside a
-  lamp at night it carried the lamp's colour onto the demosaic's overshoot
-  and took blue to -8 (DSC_0805), magenta specks in the print. Where it
-  would, the colour is drawn in towards the pixel's grey first;
-- **sharpens the capture**: Richardson-Lucy deconvolution of the luminance,
-  a Gaussian of 0.7 px, 10 times, applied to the three channels as a ratio.
-  The result stays within each pixel's 3x3 neighbours, so there are no
-  halos, and only detail over three to six times the noise is sharpened;
+  half size, as in their fast variant, over some 14 x 14 pixels of a 24 MP
+  picture. Each window's fit keeps the window's average, so an area keeps
+  its colour: in the cube roots it once worked in, a textured area's blue
+  fell by up to 6% and the darkest areas' by 8%. Short of an edge (twice the
+  noise), a window's slope is drawn towards the window's own colour, so the
+  colour stays and only the light varies from pixel to pixel. What of the
+  chroma the luminance doesn't explain is kept where it stands above the
+  colour noise expected there (Wiener's weight), so at base ISO a picture's
+  colour detail stays as it was. It never takes a channel below black, or
+  below where the pixel had it, beyond the noise there: beside a lamp at
+  night it carried the lamp's colour onto the demosaic's overshoot and took
+  blue to -8 (DSC_0805), magenta specks in the print. Where it would, the
+  colour is drawn in towards the pixel's grey first;
+- **sharpens the capture** as Apple's decode does. Measured on detail,
+  Apple's is an unsharp mask of 1.15 px at amount 1, at ISO 100, 800 and
+  3200 alike, and it leaves an area's average alone. The port's is that mask
+  in two bands, the finest and the middle, each held back where it is within
+  twice its own noise, so a flat area's grain is hardly sharpened and the
+  finest band, mostly noise at high ISO, isn't where the middle band's detail
+  is. It works in linear light, on the luminance, applied to the three
+  channels as a ratio; no pixel goes below 40% of its light (beside a bright
+  point the mask's undershoot went under black), and each channel's regional
+  average is put back. On detail it matches Apple's within a few percent at
+  ISO 100 and 3200, with under half its overshoot. A clamp to each pixel's
+  3x3 neighbours, as the port once had, held every peak of a texture where it
+  was and left the decode a fifth softer than Apple's;
 - **doesn't touch luminance noise.**
 
 The steps are the port's own code (`engine/RawDetail`), on linear Rec.2020
@@ -765,6 +791,23 @@ variance against the level, a Y + b, from every fourth pixel each way. Levels
 where the pixels hardly differ are left out of the fit. They are flat,
 clipped highlights most often, with no noise to measure, and would pull the
 fit to nought; a GPU rounding the mean by a hair did just that.
+
+A picture of fine texture throughout, foliage most often, reads its texture
+as noise, up to ten times the noise it has, and its colour detail and
+sharpness went with it. Where darktable has measured the camera, its noise
+profile at the ISO is a ceiling: the picture's own measure is brought down to
+three times the profile at most. The profiles are darktable's database
+(`third_party/darktable`, under the GPL 3.0 as the port; 412 of the 912
+cameras RawSpeed reads), which the port reads itself
+(`engine/NoiseProfiles`). Each is turned into the port's terms by a frame of
+grey patches with the profile's noise drawn into it, through the picture's
+own white balance, demosaic and colour, measured as a picture is. They are
+a ceiling and not the noise because their scale varies: against the noise
+of the cameras' own files, from 5 to 46 times darktable's measure over 91
+files from 16 cameras, X-Trans among them. Smooth pictures, and cameras whose
+files hold less noise than their profiles (a Lumix S9's, a ninth), keep their
+own measure. A DNG's own NoiseProfile serves where darktable has none, and a
+camera with neither keeps the picture's measure alone.
 
 First, a pixel without light amid well-lit ones takes its eight neighbours'
 median, and so does one with a channel more than four times the noise below

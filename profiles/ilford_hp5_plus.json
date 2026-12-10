@@ -1,10 +1,10 @@
 {
     "metadata": {
         "version": "0.3.4",
-        "copyright": "FLX Film Lab. Profile data measured off the manufacturer's published datasheet.",
+        "copyright": "Copyright (c) 2026 Felix Jablonka, author of FLX Film Lab (https://github.com/felixjablonka/flx-film-lab). Built from the manufacturer's published data, in the profile format of spektrafilm by Andrea Volpato (https://github.com/andreavolpato/spektrafilm) and for its film model; where it takes values from spektrafilm's profiles, the datasource names them.",
         "created": "2026-10-14",
-        "license": "Profile format: spektrafilm (https://github.com/andreavolpato/spektrafilm), CC BY-SA 4.0. The values are the datasheet's own published measurements.",
-        "citation": "Format and model: spektrafilm, https://github.com/andreavolpato/spektrafilm.",
+        "license": "CC BY-SA 4.0 (https://creativecommons.org/licenses/by-sa/4.0/; the full text is in profiles/LICENSE-CC-BY-SA-4.0.txt), as spektrafilm's profiles are.",
+        "citation": "FLX Film Lab by Felix Jablonka, https://github.com/felixjablonka/flx-film-lab. Profile format and film model: spektrafilm by Andrea Volpato, https://github.com/andreavolpato/spektrafilm.",
         "datasource": "Measured off HARMAN technology, ILFORD HP5 PLUS technical information, 35 mm, ILFOTEC HC (1+31) 6.5 min at 20 C. Characteristic curve laid on agx's axis with the ISO speed point (0.10 over base + fog) 1.007 decades below mid-grey, box speed ISO 400; base + fog 0.168. Continued at its final gradient for 0.8 decades past the last plotted exposure. Spectral sensitivity: Ilford's wedge spectrogram read as relative log sensitivity (read as tungsten-weighted it implies a 12-16x red filter factor). One silver layer, carried as three identical channels."
     },
     "info": {

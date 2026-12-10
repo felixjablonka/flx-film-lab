@@ -2,6 +2,7 @@ import Foundation
 import SwiftUI
 import Combine
 import CoreGraphics
+import CoreImage
 
 /// The open image, its edits, and the loop that keeps the canvas in step with
 /// the controls.
@@ -302,6 +303,7 @@ final class DocumentModel: ObservableObject {
         self.library = library ?? ImageLibrary(defaults: defaults)
         browser.library = self.library
         browser.ownEdits = { [weak self] url in self?.ownEdits(url) }
+        browser.printGate = aheadGate
         // The original follows the picture on screen and the print's shape.
         // @Published sends before it sets: the new map is the one passed.
         originalWatch = [
@@ -1215,24 +1217,33 @@ final class DocumentModel: ObservableObject {
     nonisolated static func printFullSize(_ source: URL, options: RawLoader.Options, resolved: Recipe, to url: URL,
                                           format: Exporter.Format,
                                           longEdge: Int? = nil) throws -> (width: Int, height: Int) {
-        try autoreleasepool {
-            let full = try RawLoader.load(url: source, options: options)
+        // Each step's memory let go once the next has what it needs: at 45 MP
+        // the decode's working memory is some 3 GB and the render's as much
+        // again, which together pushed other apps' memory out.
+        let (linear, width, height) = try autoreleasepool { () throws -> ([Float], Int, Int) in
             let renderer = try Renderer()
-            renderer.setImage(full.pixels, width: full.width, height: full.height)
+            try autoreleasepool {
+                // A context of its own, and with it what Core Image keeps of
+                // the decode, gone before the render; the pixels, once uploaded.
+                let context = CIContext(options: RawLoader.contextOptions)
+                let full = try RawLoader.load(url: source, options: options, context: context)
+                renderer.setImage(full.pixels, width: full.width, height: full.height)
+                let masks = resolved.masks.filter { $0.enabled }
+                if !masks.isEmpty {
+                    renderer.setDodgeBurnMap(MaskRasterizer.rasterize(masks: masks, width: full.width, height: full.height))
+                }
+            }
             renderer.grainSeed = Renderer.grainSeed(for: source)
             let setup = try RenderSetupBuilder.build(recipe: resolved, exposureEV: Float(resolved.exposureEV))
-            let masks = resolved.masks.filter { $0.enabled }
-            if !masks.isEmpty {
-                renderer.setDodgeBurnMap(MaskRasterizer.rasterize(masks: masks, width: full.width, height: full.height))
-            }
             _ = try renderer.render(setup: setup, recipe: resolved)
             guard let linear = renderer.readLinear() else { throw Exporter.ExportError.renderFailed }
-            return try Exporter.write(linear: linear, width: Int(renderer.outputSize.width),
-                                      height: Int(renderer.outputSize.height),
-                                      to: url, format: format, colorSpace: resolved.outputColorSpace,
-                                      metadata: RawLoader.metadata(of: source),
-                                      provenance: Exporter.Provenance(recipe: resolved), longEdge: longEdge)
+            return (linear, Int(renderer.outputSize.width), Int(renderer.outputSize.height))
         }
+        // the renderer and its full-size textures gone before the file is written
+        return try Exporter.write(linear: linear, width: width, height: height,
+                                  to: url, format: format, colorSpace: resolved.outputColorSpace,
+                                  metadata: RawLoader.metadata(of: source),
+                                  provenance: Exporter.Provenance(recipe: resolved), longEdge: longEdge)
     }
 
     // MARK: - The loupe
@@ -1650,6 +1661,20 @@ final class AheadGate: @unchecked Sendable {
     func set(rendering: Bool) { locked { self.rendering = rendering } }
     func set(opening: Bool) { locked { self.opening = opening } }
     func set(lastFrame: Date?) { locked { self.lastFrame = lastFrame } }
+
+    /// Waits while the picture on screen opens, renders or has its frames
+    /// coming (half a second after an edit's frame), as a decode ahead does
+    /// before each band, or until `stop` says the wait is no longer wanted:
+    /// the sidebar's and the grid's prints go after the picture being edited.
+    func waitWhileBusy(stop: () -> Bool) {
+        while !stop() {
+            let busy: Bool = locked {
+                rendering || opening || (lastFrame.map { Date().timeIntervalSince($0) < 0.5 } ?? false)
+            }
+            if !busy { return }
+            Thread.sleep(forTimeInterval: 0.02)
+        }
+    }
 
     /// Asked before each band of decode `ticket`: false to stop it, true once
     /// it may go on, when the frames of the picture on screen have paused for

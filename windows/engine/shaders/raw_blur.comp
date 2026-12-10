@@ -1,5 +1,5 @@
 #version 440
-// One axis of a blur of a single plane, up to 7 taps, the edges clamped:
+// One axis of a blur of a single plane, up to 15 taps, the edges clamped:
 // capture sharpening's Gaussian and its 3x3 box (RawDetail's gaussian). The
 // second axis can end one of Richardson-Lucy's steps: the observed over the
 // estimate blurred, or the estimate times the ratios blurred.
@@ -10,7 +10,7 @@ layout(binding = 0) uniform sampler2D src;
 layout(binding = 1) uniform sampler2D aux;          // the observed, or the estimate
 layout(binding = 2, r32f) uniform writeonly image2D dst;
 layout(std140, binding = 3) uniform Blur {
-    vec4 taps[2];           // the weights, from -radius
+    vec4 taps[4];           // the weights, from -radius
     ivec4 params;           // x: the radius, y: 0 along the rows, 1 down the columns;
                             // z: 0 the blur, 1 aux over it, 2 aux times it
 } u;

@@ -1,10 +1,10 @@
 {
     "metadata": {
         "version": "0.3.4",
-        "copyright": "FLX Film Lab. Profile data measured off the manufacturer's published datasheet.",
+        "copyright": "Copyright (c) 2026 Felix Jablonka, author of FLX Film Lab (https://github.com/felixjablonka/flx-film-lab). Built from the manufacturer's published data, in the profile format of spektrafilm by Andrea Volpato (https://github.com/andreavolpato/spektrafilm) and for its film model; where it takes values from spektrafilm's profiles, the datasource names them.",
         "created": "2026-11-22",
-        "license": "Profile format: spektrafilm (https://github.com/andreavolpato/spektrafilm), CC BY-SA 4.0. The values are the datasheet's own published measurements.",
-        "citation": "Format and model: spektrafilm, https://github.com/andreavolpato/spektrafilm.",
+        "license": "CC BY-SA 4.0 (https://creativecommons.org/licenses/by-sa/4.0/; the full text is in profiles/LICENSE-CC-BY-SA-4.0.txt), as spektrafilm's profiles are.",
+        "citation": "FLX Film Lab by Felix Jablonka, https://github.com/felixjablonka/flx-film-lab. Profile format and film model: spektrafilm by Andrea Volpato, https://github.com/andreavolpato/spektrafilm.",
         "datasource": "Read off the vector charts of HARMAN technology, MULTIGRADE FB CLASSIC technical information (Oct 2013): MULTIGRADE FB CLASSIC glossy through filter grade 1 (ISO R110 on Ilford's table, as on RC Deluxe's), MULTIGRADE developer 1+9, 2 min at 20 C; the sheet plots density over the paper base (its curves start at 0.00), and gives the base no figure, so it is Multigrade RC Deluxe's, whose sheet plots gross density, an estimate; spectral sensitivity read as relative log sensitivity, peak 1.0, level set so the paper sees as much of the enlarger lamp as Kodak Portra Endura does through its neutral filtration. Base 0.056; mid-grey (18% reflectance) at log E 0. One silver layer, carried as three identical channels."
     },
     "info": {

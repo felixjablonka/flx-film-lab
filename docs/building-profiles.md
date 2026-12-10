@@ -15,6 +15,11 @@ checklist for the next one.
   maker, generation and process), or from a donor. If from a donor, say why
   the sheet cannot supply it. The split goes in the build's comment and in the
   profile's `datasource`.
+- **Credit it as every profile here** (`tools/bake/profile_credits`, which
+  every builder calls): by Felix Jablonka, author of FLX Film Lab, in the
+  profile format of spektrafilm by Andrea Volpato and for its film model. The
+  `datasource` names the values taken from spektrafilm's profiles.
+  A donor's clone must not keep the donor's own credit.
 - **A donor supplies only what no sheet of the film or its sisters has.** Today
   that is:
   - single-dye spectra, when a sheet plots only a midscale neutral and D-min;

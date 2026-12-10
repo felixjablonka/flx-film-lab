@@ -2,6 +2,7 @@
 
 #include "Dump.h"
 #include "LensCorrection.h"
+#include "RawDetail.h"
 #include "RawUnpack.h"
 
 #include <limits>
@@ -43,8 +44,28 @@ struct DecodeOptions {
     // colour suppressed, colour noise reduced, the capture sharpened; never
     // luminance noise reduction. None in the camera's own RGB.
     bool falseColour = true, colourNoiseReduction = true, sharpening = true;
+    // A model of the sensor's noise, where one is known (a camera's measured
+    // profile, a DNG's NoiseProfile): a raw value x's variance a x + b, x from
+    // black 0 to white 1, before the white balance. The detail steps' noise is
+    // the picture's own measure held to at most kSensorNoiseCap times this
+    // model through the decode (sensorNoise): texture reads as noise, and a
+    // picture all texture measured up to ten times what it had (DSC_9469, a
+    // forest at ISO 100), which took its colour detail and its sharpness.
+    // A picture measuring less keeps its own: some cameras' files hold less
+    // fine noise than their profiles (a Lumix S9's, a ninth).
+    // Negative: none, and then the camera's darktable profile at the ISO
+    // where noiseProfiles has one (darktable's noiseprofiles.json), else a
+    // DNG's own NoiseProfile.
+    double sensorNoiseA = -1, sensorNoiseB = -1;
+    std::string noiseProfiles;
     // "rawspeed", "libraw", or "" for RawSpeed with LibRaw where it fails
     std::string decoder;
+    // A print for the sidebar or the grid (the Mac's RawLoader nearSize): the
+    // mosaic's own blocks averaged, each colour apart, so the picture comes
+    // out at least four times maxDimension and is shrunk from there; no
+    // demosaic and no detail steps, which a block's mean needs neither of.
+    // On the CPU: a 45 MP frame binned is under 1 MP.
+    bool nearSize = false;
     std::string camerasXml;         // RawSpeed's camera list
 };
 
@@ -65,6 +86,8 @@ struct DecodedPicture {
     float temperature = 0, tint = 0;    // the white balance as Apple reads it, where profiled
     Distortion distortion;          // the lens's, as corrected: None where it was not
     double noise[4] = {};           // the detail steps' noise, a Y + b: a and b at full size, then at half
+    double measuredNoise[4] = {};   // the picture's own measure of it, before any model held it
+    std::string noiseModel;         // the sensor model it was held to: "" for none
 };
 
 // A decode laid out: all that comes before the pixels are worked on, on the
@@ -77,6 +100,12 @@ struct DecodedPicture {
 struct DecodePlan {
     DecodedPicture result;          // all but the pixels
     DecodeOptions options;
+    // the sensor's noise model (DecodeOptions::sensorNoiseA), a raw value's
+    // variance a x + b, negative where there is none; and what sensorNoise's
+    // frame of it is multiplied by at full size and half to stand for the
+    // port's own measure (NoiseProfiles' scales)
+    double sensorNoise[2] = {-1, -1};
+    double sensorNoiseScale[2] = {1, 1};
     std::vector<float> mosaic;      // width x height
     int width = 0, height = 0;      // of the image area
     int cfaSize = 2;
@@ -110,4 +139,20 @@ void lobeWindows(int source, int target, double scale, double offset, std::vecto
 
 DecodePlan planDecode(const std::string &path, const DecodeOptions &options);
 DecodedPicture decodePlan(DecodePlan &&plan);   // on the CPU
+// How many of the mosaic's pixels each way a print's decode averages into one
+// (DecodeOptions::nearSize), 0 where it is not binned: too small to, or not a
+// print. Only a binned print goes to the CPU; one that isn't decodes as any.
+int binning(const DecodePlan &plan);
+// The noise the detail steps would measure on a picture (measureNoise), from
+// a model of the sensor's: a raw value x's variance a x + b, with x from black
+// 0 to white 1 and before the white balance (a DNG's NoiseProfile, the green
+// of darktable's profiles). Grey patches a stop apart, with that noise drawn
+// for each pixel, through this decode's own white balance, demosaic and
+// colour, measured as a picture is. The same on any platform.
+PictureNoise sensorNoise(const DecodePlan &plan, double a, double b, std::vector<float> *chroma = nullptr,
+                         std::vector<float> *bands = nullptr);
+// The colour noise's and the sharpening bands' size against the luminance's
+// for this decode (PictureNoise::chroma and bands), from sensorNoise's frame.
+void frameNoiseRatios(const DecodePlan &plan, PictureNoise &noise);
+
 DecodedPicture decodeRaw(const std::string &path, const DecodeOptions &options);

@@ -1,4 +1,6 @@
 #include "SelfTest.h"
+#include "RawDecoder.h"
+#include "PrintGate.h"
 
 #include "AppSettings.h"
 #include "DisplayColour.h"
@@ -1518,6 +1520,146 @@ void duplicateChecks(Document &doc, MotionDocument &motion, const QString &pictu
           QStringLiteral("deleted, its clip comes back on screen"));
 }
 
+// A sidebar print's decode (DecodeOptions::nearSize): the mosaic binned, as
+// large as the decode shrunk from full size, and as coloured as that decode
+// without its colour noise reduction (whose own shift on the mid-tones, as
+// much as 6% of blue on DSC_0086 at ISO 64, is its own matter): red and blue
+// over green on the mid-tones away from clipped light within 4% (a block's
+// mean against a demosaic's; on DSC_0086 the binned one is the nearer to
+// Apple's decode, 0.3% against 3.3%); and quicker.
+void printDecodeChecks(const QString &pictures, const AppData &data)
+{
+    std::printf("a print's decode, binned\n");
+    DecodeOptions options;
+    options.maxDimension = 512;
+    options.appleColour = data.appleColour.toStdString();
+    options.camerasXml = data.camerasXml.toStdString();
+    options.lensfunDir = data.lensfun.toStdString();
+    options.noiseProfiles = data.noiseProfiles.toStdString();
+    int tried = 0;
+    for (const QFileInfo &f : QDir(pictures).entryInfoList(QDir::Files, QDir::Name)) {
+        if (f.suffix().compare(QStringLiteral("NEF"), Qt::CaseInsensitive) != 0)
+            continue;
+        ++tried;
+        const std::string path = f.absoluteFilePath().toStdString();
+        DecodeOptions plainOptions = options;
+        plainOptions.colourNoiseReduction = false;
+        QElapsedTimer clock;
+        clock.start();
+        const DecodedPicture plain = decodeRaw(path, plainOptions);
+        const double plainSeconds = clock.nsecsElapsed() / 1e9;
+        // the app's data has darktable's noise profiles, and they find a Nikon
+        check(!plain.noiseModel.empty(),
+              QStringLiteral("%1: the noise is held to a camera's profile (%2)")
+                  .arg(f.fileName(), QString::fromStdString(plain.noiseModel.empty() ? "none" : plain.noiseModel)));
+        DecodeOptions binnedOptions = options;
+        binnedOptions.nearSize = true;
+        clock.restart();
+        DecodePlan plan = planDecode(path, binnedOptions);
+        const int bin = binning(plan);
+        const DecodedPicture binned = decodePlan(std::move(plan));
+        const double binnedSeconds = clock.nsecsElapsed() / 1e9;
+        const Dump &a = binned.pixels, &b = plain.pixels;
+        double sa[3] = {0, 0, 0}, sb[3] = {0, 0, 0};
+        int n = 0;
+        if (a.width == b.width && a.height == b.height) {
+            // the mid-tones, three pixels or more from any light near clipping
+            const int w = b.width, h = b.height;
+            std::vector<char> near(size_t(w) * h, 0);
+            for (int y = 0; y < h; ++y)
+                for (int x = 0; x < w; ++x) {
+                    const float *p = &b.floats[(size_t(y) * w + x) * 4];
+                    if (std::max({p[0], p[1], p[2]}) < 0.8f)
+                        continue;
+                    for (int dy = -3; dy <= 3; ++dy)
+                        for (int dx = -3; dx <= 3; ++dx)
+                            if (y + dy >= 0 && y + dy < h && x + dx >= 0 && x + dx < w)
+                                near[size_t(y + dy) * w + x + dx] = 1;
+                }
+            for (size_t i = 0; i < size_t(w) * h; ++i) {
+                const float *p = &b.floats[i * 4], *q = &a.floats[i * 4];
+                if (near[i] || std::min({p[0], p[1], p[2]}) <= 0.02f)
+                    continue;
+                for (int c = 0; c < 3; ++c) {
+                    sa[c] += q[c];
+                    sb[c] += p[c];
+                }
+                ++n;
+            }
+        }
+        const double redOverGreen = (sa[0] / sa[1]) / (sb[0] / sb[1]), blueOverGreen = (sa[2] / sa[1]) / (sb[2] / sb[1]);
+        check(bin >= 2 && a.width == b.width && a.height == b.height && n > 1000 && std::abs(redOverGreen - 1) < 0.04
+                  && std::abs(blueOverGreen - 1) < 0.04 && binnedSeconds < plainSeconds,
+              QStringLiteral("%1 binned %2 x %2: %3 x %4 as %5 x %6, red/green %7, blue/green %8, %9 s against %10 s")
+                  .arg(f.fileName()).arg(bin).arg(a.width).arg(a.height).arg(b.width).arg(b.height)
+                  .arg(redOverGreen, 0, 'f', 4).arg(blueOverGreen, 0, 'f', 4).arg(binnedSeconds, 0, 'f', 2)
+                  .arg(plainSeconds, 0, 'f', 2));
+    }
+    if (tried == 0)
+        check(false, QStringLiteral("NEFs in %1").arg(pictures));
+}
+
+// A picture's print across an update (tests/app's printsKept): the print made
+// before, by another version or with other settings, stands in until the new
+// one is made; and a print waits while the picture being edited is busy.
+void printKeptChecks(Document &doc, const QString &scratch)
+{
+    std::printf("prints kept across updates, and made after the picture being edited\n");
+    const QString roll = QDir(scratch).filePath(QStringLiteral("Roll"));
+    QString path;
+    for (const QFileInfo &f : QDir(roll).entryInfoList(QDir::Files, QDir::Name))
+        if (f.suffix().compare(QStringLiteral("NEF"), Qt::CaseInsensitive) == 0) {
+            path = f.absoluteFilePath();
+            break;
+        }
+    if (path.isEmpty()) {
+        check(false, QStringLiteral("a NEF in %1").arg(roll));
+        return;
+    }
+    Look before;
+    before.recipe.filmStock = "kodak_portra_400";
+    before.recipe.exposureEV = -1;
+    Look after = before;
+    after.recipe.exposureEV = 1;
+    // the print an earlier version made, black as no print of this picture is
+    QImage black(256, 171, QImage::Format_RGB32);
+    black.fill(Qt::black);
+    ThumbnailStore::saveCached(black, ThumbnailStore::printKey(path, before));
+    auto mean = [](const QImage &image) {
+        if (image.isNull())
+            return -1.0;
+        double sum = 0;
+        for (int y = 0; y < image.height(); ++y)
+            for (int x = 0; x < image.width(); ++x)
+                sum += qGray(image.pixel(x, y));
+        return sum / (255.0 * image.width() * image.height());
+    };
+    ThumbnailStore store(FolderBrowser::Kind::Pictures, doc.data());
+    auto gate = std::make_shared<PrintGate>();
+    store.setPrintGate(gate);
+    gate->setBusy(true);
+    store.request(path, after);
+    check(mean(store.image(path)) == 0.0, QStringLiteral("the earlier print shows at once, not the camera's"));
+    const QString key = ThumbnailStore::printKey(path, after);
+    waitUntil([] { return false; }, 1500);
+    check(ThumbnailStore::loadCached(key).isNull() && mean(store.image(path)) == 0.0,
+          QStringLiteral("while the picture being edited is busy, the new print waits"));
+    gate->setBusy(false);
+    check(waitUntil([&] { return !ThumbnailStore::loadCached(key).isNull(); }, 90000),
+          QStringLiteral("then it is made, and cached"));
+    check(waitUntil([&] { return mean(store.image(path)) > 0.05; }, 10000),
+          QStringLiteral("and shown in the earlier one's place"));
+    gate->frameDrawn();
+    Look third = after;
+    third.recipe.exposureEV = 0;
+    store.request(path, third);
+    waitUntil([] { return false; }, 150);
+    check(ThumbnailStore::loadCached(ThumbnailStore::printKey(path, third)).isNull(),
+          QStringLiteral("an edit's frame holds the next print half a second"));
+    check(waitUntil([&] { return !ThumbnailStore::loadCached(ThumbnailStore::printKey(path, third)).isNull(); }, 90000),
+          QStringLiteral("then it goes"));
+}
+
 // The grid (FolderGrid, tests/app's gridPictures): the folder filling the
 // window, its pictures at 768 px, cells widened to fill it; P and U flag from
 // it; the arrow keys move without opening anything; Return opens the picture
@@ -1680,6 +1822,8 @@ int runSelfTest(MainWindow &window, Document &document, MotionDocument &motion, 
     orderChecks(window, document, motion, pictures, clips, scratch);
     duplicateChecks(document, motion, pictures, clips, scratch);
     gridChecks(window, document, scratch);
+    printKeptChecks(document, scratch);
+    printDecodeChecks(pictures, document.data());
     updateChecks(window);
     std::printf(g_failures == 0 ? "\nall app checks pass\n" : "\n%d app check(s) failed\n", g_failures);
     return g_failures;

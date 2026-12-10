@@ -146,6 +146,7 @@ from PIL import Image
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import datasheet as ds  # noqa: E402
+import profile_credits  # noqa: E402
 from build_profiles import fit_cdf_model, layer_curves  # noqa: E402
 
 from spektrafilm.profiles.io import (  # noqa: E402
@@ -1071,13 +1072,14 @@ def characteristic(curve: np.ndarray, anchor, extend: float = 0.0) -> tuple[np.n
 
 
 def metadata(datasource: str, created: str = "2026-10-14") -> ProfileMetadata:
+    """A profile's metadata, credited as every profile here (`profile_credits`)."""
+    credit = profile_credits.credit()
     return ProfileMetadata(
         version="0.3.4",
-        copyright="FLX Film Lab. Profile data measured off the manufacturer's published datasheet.",
+        copyright=credit["copyright"],
         created=created,
-        license="Profile format: spektrafilm (https://github.com/andreavolpato/spektrafilm), CC BY-SA 4.0. "
-                "The values are the datasheet's own published measurements.",
-        citation="Format and model: spektrafilm, https://github.com/andreavolpato/spektrafilm.",
+        license=credit["license"],
+        citation=credit["citation"],
         datasource=datasource,
     )
 

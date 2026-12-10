@@ -272,11 +272,20 @@ void FolderBrowser::setSavesSidecars(bool on)
     emit stateChanged();
 }
 
+void FolderBrowser::setPrintGate(std::shared_ptr<PrintGate> gate)
+{
+    m_printGate = std::move(gate);
+    m_thumbnails->setPrintGate(m_printGate);
+    if (m_gridThumbnails)
+        m_gridThumbnails->setPrintGate(m_printGate);
+}
+
 ThumbnailStore &FolderBrowser::gridThumbnails()
 {
     if (!m_gridThumbnails) {
         m_gridThumbnails = std::make_unique<ThumbnailStore>(m_kind, m_data, gridSide);
         m_gridThumbnails->limit = 200;
+        m_gridThumbnails->setPrintGate(m_printGate);
     }
     return *m_gridThumbnails;
 }

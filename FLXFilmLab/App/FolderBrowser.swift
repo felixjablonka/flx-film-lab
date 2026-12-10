@@ -121,8 +121,17 @@ final class FolderBrowser: ObservableObject {
     private(set) lazy var gridThumbnails: ThumbnailStore = {
         let store = ThumbnailStore(kind: kind, side: Self.gridSide)
         store.limit = 200
+        store.printGate = printGate
         return store
     }()
+    /// What the prints wait for: the picture being edited, its decode and
+    /// frames (DocumentModel's gate), set by the model.
+    var printGate: AheadGate? {
+        didSet {
+            thumbnails.printGate = printGate
+            if gridMade { gridThumbnails.printGate = printGate }
+        }
+    }
     nonisolated static let gridSide = 768
     private var gridMade = false
     /// Where the flags and settings are kept, and the Save Settings Beside
@@ -440,6 +449,11 @@ final class ThumbnailStore: ObservableObject {
         return q
     }()
     private let printer = PrintThumbnailMaker()
+    /// Each print waits while the editor is busy (`AheadGate.waitWhileBusy`).
+    var printGate: AheadGate? {
+        get { printer.gate }
+        set { printer.gate = newValue }
+    }
     private let clipMaker = ClipPrintMaker()
     private var printing: Set<String> = []
     /// What `forgetAll` has let go: a preview read before it lands nowhere.
@@ -472,9 +486,18 @@ final class ThumbnailStore: ObservableObject {
         return (try? encoder.encode(value)).map { String(decoding: $0, as: UTF8.self) } ?? ""
     }
 
+    /// What renders the prints, as build.sh hashes it into the app: its
+    /// engine, shaders and packs. An update that changes none of them keeps
+    /// every print; without a bundle (the tests, the tools), the version.
+    nonisolated static let renderFingerprint: String =
+        Bundle.main.object(forInfoDictionaryKey: "FLXRenderFingerprint") as? String ?? Exporter.Provenance.software
+    /// How PrintThumbnailMaker makes a print: raised when that changes, as
+    /// the fingerprint changes with the engine. 2: decoded near its size.
+    nonisolated static let printMethod = 2
+
     nonisolated private static func printKey(_ url: URL, settings: String, side: Int) -> String {
         let values = try? url.itemFile.resourceValues(forKeys: [.contentModificationDateKey, .fileSizeKey])
-        let made = "\(Exporter.Provenance.software)|\(values?.contentModificationDate?.timeIntervalSince1970 ?? 0)|"
+        let made = "\(renderFingerprint)|\(printMethod)|\(values?.contentModificationDate?.timeIntervalSince1970 ?? 0)|"
             + "\(values?.fileSize ?? 0)|\(settings)"
         // one folder an item and a size: a duplicate's print never clears its
         // file's, nor the grid's the sidebar's
@@ -505,7 +528,10 @@ final class ThumbnailStore: ObservableObject {
             return
         }
         if images[url] == nil {
-            if let interim { put(interim, for: url, print: nil) } else { readPreview(url) }
+            // until its print is made: the one made before, by another version
+            // or with other settings, else the smaller one, else the camera's
+            if let earlier = Self.loadEarlier(key) { put(earlier, for: url, print: nil) }
+            else if let interim { put(interim, for: url, print: nil) } else { readPreview(url) }
         }
         makePrint(url, edits: edits, key: key)
     }
@@ -543,7 +569,8 @@ final class ThumbnailStore: ObservableObject {
             return
         }
         if images[url] == nil {
-            if let interim { put(interim, for: url, print: nil) } else { readPreview(url) }
+            if let earlier = Self.loadEarlier(key) { put(earlier, for: url, print: nil) }
+            else if let interim { put(interim, for: url, print: nil) } else { readPreview(url) }
         }
         guard !printing.contains(key) else { return }
         printing.insert(key)
@@ -674,7 +701,21 @@ final class ThumbnailStore: ObservableObject {
     }
 
     nonisolated static func loadCached(_ key: String) -> CGImage? {
-        guard let source = CGImageSourceCreateWithURL(cacheFile(key) as CFURL, nil) else { return nil }
+        let file = cacheFile(key)
+        // asked of every row: a miss is no error for ImageIO to log
+        guard FileManager.default.fileExists(atPath: file.path),
+              let source = CGImageSourceCreateWithURL(file as CFURL, nil) else { return nil }
+        return CGImageSourceCreateImageAtIndex(source, 0, nil)
+    }
+
+    /// The print kept for the same picture under another key: made by an
+    /// earlier version, or with settings since changed. Each picture's folder
+    /// holds its latest print only (`saveCached`).
+    nonisolated static func loadEarlier(_ key: String) -> CGImage? {
+        let folder = cacheFile(key).deletingLastPathComponent()
+        guard let files = try? FileManager.default.contentsOfDirectory(at: folder, includingPropertiesForKeys: nil),
+              let file = files.first(where: { $0.pathExtension == "jpg" }),
+              let source = CGImageSourceCreateWithURL(file as CFURL, nil) else { return nil }
         return CGImageSourceCreateImageAtIndex(source, 0, nil)
     }
 
@@ -704,12 +745,19 @@ final class PrintThumbnailMaker: @unchecked Sendable {
     private let lock = NSLock()
     private var generation = 0
 
+    /// The editor's gate, which each print waits at: set once, before the
+    /// first print.
+    var gate: AheadGate?
+
     func make(_ url: URL, edits: DocumentModel.ImageEdits, side: Int = ThumbnailStore.size,
               done: @escaping @Sendable (CGImage?) -> Void) {
         lock.lock(); let mine = generation; lock.unlock()
         queue.async {
-            self.lock.lock(); let current = mine == self.generation; self.lock.unlock()
-            guard current else { return done(nil) }
+            let current = { self.lock.lock(); defer { self.lock.unlock() }; return mine == self.generation }
+            guard current() else { return done(nil) }
+            // the picture being edited first: its decode, its frames
+            self.gate?.waitWhileBusy { !current() }
+            guard current() else { return done(nil) }
             done(autoreleasepool { self.render(url, edits: edits, side: side) })
         }
     }
@@ -726,7 +774,7 @@ final class PrintThumbnailMaker: @unchecked Sendable {
             let options = RawLoader.Options(whiteBalance: edits.whiteBalance,
                                             filmReference: film?.referenceIlluminant ?? "D55",
                                             temperature: edits.customTemperature, tint: edits.customTint,
-                                            maxDimension: max(512, side))
+                                            maxDimension: max(512, side), nearSize: true)
             let decoded = try RawLoader.load(url: url, options: options)
             let resolved = try RenderEngine.resolved(edits.recipe, pixels: decoded.pixels,
                                                      width: decoded.width, height: decoded.height)

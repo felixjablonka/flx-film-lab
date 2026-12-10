@@ -1,10 +1,10 @@
 {
     "metadata": {
         "version": "0.3.2",
-        "copyright": "Copyright (c) 2026 Andrea Volpato. Licensed under CC BY-SA 4.0.",
+        "copyright": "Copyright (c) 2026 Felix Jablonka, author of FLX Film Lab (https://github.com/felixjablonka/flx-film-lab). Built from the manufacturer's published data, in the profile format of spektrafilm by Andrea Volpato (https://github.com/andreavolpato/spektrafilm) and for its film model; where it takes values from spektrafilm's profiles, the datasource names them.",
         "created": "2026-10-25",
-        "license": "spektrafilm profile by Andrea Volpato, licensed under CC BY-SA 4.0. Redistribution and derivatives must credit the author, link the project (https://github.com/andreavolpato/spektrafilm),preserve this license, and remain CC BY-SA 4.0.Modifications must be noted. Full text of the license and attribution requirements: https://github.com/andreavolpato/spektrafilm/blob/main/SPEKTRAFILM_LICENSE.txt.",
-        "citation": "If you use this profile in your work, please cite the spektrafilm project: https://github.com/andreavolpato/spektrafilm, see CITATION.cff for details.",
+        "license": "CC BY-SA 4.0 (https://creativecommons.org/licenses/by-sa/4.0/; the full text is in profiles/LICENSE-CC-BY-SA-4.0.txt), as spektrafilm's profiles are.",
+        "citation": "FLX Film Lab by Felix Jablonka, https://github.com/felixjablonka/flx-film-lab. Profile format and film model: spektrafilm by Andrea Volpato, https://github.com/andreavolpato/spektrafilm.",
         "datasource": "Characteristic curves, spectral sensitivities from Kodak E-26 (minor revision 4-97), KODAK VERICOLOR III Professional Film (5026, 6006), C-41, Status M. The curves were read from the vector plot, each layer by its order at the dense end, and converted from Status M densities into dye amounts. Mid-grey where a meter set to EI 160 puts it on the sheet's absolute axis (log H -1.294 lux-seconds). The sheet's sensitivity shapes continue on the donor's tails beyond the plotted range and are balanced so an 18% grey exposes every layer equally. The base density is the sheet's own D-min spectral density, base and fog, and the profile keeps its midscale neutral. The sheet plots no single-dye spectra: the dyes are those of the agx reference profile 'fujifilm_c200', of agx's colour negatives the best fit to the sheet's neutral over D-min, each moved and stretched about its peak until the three add up to it: cyan -1.1 nm x0.967, magenta +3.4 nm x1.086, yellow -3.1 nm x1.111. No spectral adaptation window: agx fits one to each of its own stocks' sensitivities. DIR coupler model from 'fujifilm_c200'."
     },
     "info": {

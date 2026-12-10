@@ -1,5 +1,7 @@
 #pragma once
 
+#include "PrintGate.h"
+
 #include "FolderBrowser.h"
 
 #include <QImage>
@@ -68,7 +70,9 @@ public:
     int limit = 400;
 
     // The key of a print: the file as it is on disk, the settings it is
-    // printed with, and the app that prints it; one folder an item and a
+    // printed with, and what prints it (the engine, its kernels and the packs,
+    // hashed by the build, and printMethod), not the version, so an update
+    // that changes none of them keeps every print; one folder an item and a
     // size, so neither a duplicate's nor the grid's print clears another's.
     static QString printKey(const QString &path, const Look &edits, int side = size);
     static QString printKey(const QString &path, const MotionLook &grade, int side = size);
@@ -81,7 +85,15 @@ public:
     // Where the tests keep their prints instead.
     static inline QString cacheDirectoryOverride;
     static QImage loadCached(const QString &key);
+    // The print kept for the same picture under another key: made by an
+    // earlier version, or with settings since changed (one a picture).
+    static QImage loadEarlier(const QString &key);
     static void saveCached(const QImage &image, const QString &key);
+    // How the prints are made, raised when ThumbnailWorker::print changes; the
+    // build hashes the rest that renders them (RenderFingerprint.h).
+    static constexpr int printMethod = 2;      // 2: the mosaic binned
+    // What each print waits for (PrintGate), set by the Document.
+    void setPrintGate(std::shared_ptr<PrintGate> gate) { m_gate = std::move(gate); }
 
 signals:
     void imageChanged(const QString &path);
@@ -108,6 +120,7 @@ private:
     std::set<QString> m_printing;
     // what forgetAll has let go: a preview read before it lands nowhere
     int m_round = 0;
+    std::shared_ptr<PrintGate> m_gate;
     QThreadPool m_previews;
     std::unique_ptr<ThumbnailWorker> m_worker;
 };

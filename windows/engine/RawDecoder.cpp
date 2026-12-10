@@ -2,11 +2,13 @@
 
 #include "AppleColour.h"
 #include "Lights.h"
+#include "NoiseProfiles.h"
 #include "RawDetail.h"
 
 #include <algorithm>
 #include <cctype>
 #include <cmath>
+#include <cstdint>
 #include <cstring>
 #include <functional>
 #include <map>
@@ -201,6 +203,199 @@ void demosaicPattern(const std::vector<float> &mosaic, int w, int h, const int (
 }
 
 } // namespace
+
+namespace {
+
+// Normal deviates the same on every platform and compiler (the standard
+// library's distributions are not): SplitMix64 and Box and Muller's transform.
+class Deviates {
+public:
+    explicit Deviates(uint64_t seed) : m_state(seed) {}
+    double operator()()
+    {
+        if (m_spare) {
+            m_spare = false;
+            return m_kept;
+        }
+        const double r = std::sqrt(-2 * std::log(uniform())), t = 2 * std::numbers::pi * uniform();
+        m_kept = r * std::sin(t);
+        m_spare = true;
+        return r * std::cos(t);
+    }
+
+private:
+    double uniform()                                    // in (0, 1)
+    {
+        uint64_t z = (m_state += 0x9E3779B97F4A7C15ull);
+        z = (z ^ (z >> 30)) * 0xBF58476D1CE4E5B9ull;
+        z = (z ^ (z >> 27)) * 0x94D049BB133111EBull;
+        z ^= z >> 31;
+        return (double(z >> 11) + 0.5) / 9007199254740992.0;
+    }
+    uint64_t m_state;
+    bool m_spare = false;
+    double m_kept = 0;
+};
+
+} // namespace
+
+namespace {
+
+// A plane blurred by a Gaussian's taps along both axes, its edges clamped.
+std::vector<float> blurred(const std::vector<float> &in, int w, int h, const std::vector<float> &taps)
+{
+    const int r = int(taps.size() / 2);
+    std::vector<float> across(in.size()), out(in.size());
+    for (int j = 0; j < h; ++j)
+        for (int i = 0; i < w; ++i) {
+            float sum = 0;
+            for (int t = -r; t <= r; ++t)
+                sum += taps[size_t(t + r)] * in[size_t(j) * w + std::clamp(i + t, 0, w - 1)];
+            across[size_t(j) * w + i] = sum;
+        }
+    for (int j = 0; j < h; ++j)
+        for (int i = 0; i < w; ++i) {
+            float sum = 0;
+            for (int t = -r; t <= r; ++t)
+                sum += taps[size_t(t + r)] * across[size_t(std::clamp(j + t, 0, h - 1)) * w + i];
+            out[size_t(j) * w + i] = sum;
+        }
+    return out;
+}
+
+} // namespace
+
+PictureNoise sensorNoise(const DecodePlan &plan, double a, double b, std::vector<float> *chroma,
+                         std::vector<float> *bands)
+{
+    // patches of a grey ten stops apart from 2^-10 to 2^-1 of the white once
+    // balanced, each 216 x 216 (a whole number of 2 x 2 and 6 x 6 patterns),
+    // measured inside the demosaic's reach of their edges
+    constexpr int kSide = 216, kMargin = 6, kInner = kSide - 2 * kMargin;
+    const int n = plan.cfaSize;
+    const float3 balance = plan.result.whiteBalance;
+    Deviates deviate(0x464C5846494C4DULL);
+    std::vector<float2> full, half, samples;
+    for (int step = 0; step < 10; ++step) {
+        const double level = std::exp2(step - 10.0);
+        std::vector<float> mosaic(size_t(kSide) * kSide);
+        for (int y = 0; y < kSide; ++y)
+            for (int x = 0; x < kSide; ++x) {
+                const double m = balance[plan.cfa[y % n][x % n]];
+                const double raw = level / m;               // the grey's raw value in this channel
+                mosaic[size_t(y) * kSide + x] = float(level + m * std::sqrt(std::max(0.0, a * raw + b)) * deviate());
+            }
+        std::vector<float3> rgb;
+        if (n == 2) {
+            const int bayer[2][2] = {{plan.cfa[0][0], plan.cfa[0][1]}, {plan.cfa[1][0], plan.cfa[1][1]}};
+            demosaicMHC(mosaic, kSide, kSide, bayer, rgb);
+        } else {
+            demosaicPattern(mosaic, kSide, kSide, plan.cfa, n, rgb);
+        }
+        std::vector<float> y(size_t(kInner) * kInner);
+        for (int j = 0; j < kInner; ++j)
+            for (int i = 0; i < kInner; ++i) {
+                const float3 p = plan.toRec2020 * rgb[size_t(j + kMargin) * kSide + i + kMargin] * plan.gain;
+                y[size_t(j) * kInner + i] = 0.2627f * p.x + 0.6780f * p.y + 0.0593f * p.z;
+            }
+        noiseSamples(y, kInner, kInner, samples);
+        full.insert(full.end(), samples.begin(), samples.end());
+        if (bands) {
+            // the sharpening's two bands of the luminance: their variance, with the level
+            const std::vector<float> fine = blurred(y, kInner, kInner, detailGaussian(kSharpenFine));
+            const std::vector<float> wide = blurred(y, kInner, kInner, detailGaussian(kSharpenWide));
+            const int inset = int(detailGaussian(kSharpenWide).size() / 2);
+            double sum[3] = {}, square[2] = {};
+            int count = 0;
+            for (int j = inset; j < kInner - inset; ++j)
+                for (int i = inset; i < kInner - inset; ++i) {
+                    const size_t k = size_t(j) * kInner + i;
+                    const double d[2] = {y[k] - fine[k], fine[k] - wide[k]};
+                    sum[2] += y[k];
+                    for (int q = 0; q < 2; ++q) {
+                        sum[q] += d[q];
+                        square[q] += d[q] * d[q];
+                    }
+                    ++count;
+                }
+            bands->push_back(float(sum[2] / count));
+            for (int q = 0; q < 2; ++q)
+                bands->push_back(float(square[q] / count - (sum[q] / count) * (sum[q] / count)));
+        }
+        constexpr int kHalf = kInner / 2;
+        std::vector<float> means(size_t(kHalf) * kHalf);
+        for (int j = 0; j < kHalf; ++j)
+            for (int i = 0; i < kHalf; ++i) {
+                const size_t k = size_t(2 * j) * kInner + 2 * i;
+                means[size_t(j) * kHalf + i] = (y[k] + y[k + 1] + y[k + kInner] + y[k + kInner + 1]) / 4;
+            }
+        noiseSamples(means, kHalf, kHalf, samples);
+        half.insert(half.end(), samples.begin(), samples.end());
+        if (chroma) {
+            // at half size, as 2x2 means: the luminance's and the red and blue
+            // channels' noise, their variances and covariances, with the level
+            double s[3] = {}, ss[3][3] = {};
+            for (int j = 0; j < kHalf; ++j)
+                for (int i = 0; i < kHalf; ++i) {
+                    double v[3] = {};
+                    for (int dy = 0; dy < 2; ++dy)
+                        for (int dx = 0; dx < 2; ++dx) {
+                            const float3 p = plan.toRec2020 *
+                                             rgb[size_t(2 * j + dy + kMargin) * kSide + 2 * i + dx + kMargin] * plan.gain;
+                            v[0] += (0.2627 * p.x + 0.6780 * p.y + 0.0593 * p.z) / 4;
+                            v[1] += p.x / 4.0;
+                            v[2] += p.z / 4.0;
+                        }
+                    for (int k = 0; k < 3; ++k) {
+                        s[k] += v[k];
+                        for (int l = 0; l < 3; ++l)
+                            ss[k][l] += v[k] * v[l];
+                    }
+                }
+            const double count = double(kHalf) * kHalf;
+            chroma->push_back(float(s[0] / count));
+            for (int k = 0; k < 3; ++k)
+                for (int l = 0; l < 3; ++l)
+                    chroma->push_back(float(ss[k][l] / count - (s[k] / count) * (s[l] / count)));
+        }
+    }
+    return {fitNoise(full), fitNoise(half)};
+}
+
+void frameNoiseRatios(const DecodePlan &plan, PictureNoise &noise)
+{
+    std::vector<float> c, bands;
+    const PictureNoise frame = sensorNoise(plan, 1e-4, 0, &c, &bands);
+    double share[2] = {};
+    int levels = 0;
+    for (size_t k = 0; k + 2 < bands.size(); k += 3) {
+        const double measure = frame.full.variance(bands[k]);
+        if (!(measure > 0))
+            continue;
+        share[0] += bands[k + 1] / measure;
+        share[1] += bands[k + 2] / measure;
+        ++levels;
+    }
+    if (levels > 0 && std::isfinite(share[0]) && std::isfinite(share[1]))
+        for (int i = 0; i < 2; ++i)
+            noise.bands[i] = float(share[i] / levels);
+    // per level: the level, then the 3x3 covariances of Y, R and B at half size;
+    // the chroma R - Y and B - Y, its variance over the luminance's measure
+    double ratio[2] = {};
+    int count = 0;
+    for (size_t k = 0; k + 9 < c.size(); k += 10) {
+        const double vy = c[k + 1], cry = c[k + 2], cby = c[k + 3], vr = c[k + 5], vb = c[k + 9];
+        const double measure = frame.half.variance(c[k]);
+        if (!(measure > 0))
+            continue;
+        ratio[0] += (vr - 2 * cry + vy) / measure;
+        ratio[1] += (vb - 2 * cby + vy) / measure;
+        ++count;
+    }
+    if (count > 0 && std::isfinite(ratio[0]) && std::isfinite(ratio[1]))
+        for (int i = 0; i < 2; ++i)
+            noise.chroma[i] = float(ratio[i] / count);
+}
 
 int highlightBlock(int w, int h) { return std::max(8, std::max(w, h) / 256); }
 
@@ -474,6 +669,43 @@ DecodePlan planDecode(const std::string &path, const DecodeOptions &options)
         result.decodedExposure = options.cameraRGB ? 0 : result.baselineExposure;
     }
 
+    // The sensor's noise model: as given; else the camera's darktable
+    // profile at the ISO the sensor ran at (Canon's highlight tone priority
+    // and Fujifilm's DR200 and DR400 expose a stop or two under the ISO they
+    // record, as darktable allows for), in a raw value's own variance; else a
+    // DNG's own NoiseProfile, in that already.
+    if (options.sensorNoiseA >= 0) {
+        plan.sensorNoise[0] = options.sensorNoiseA;
+        plan.sensorNoise[1] = std::max(0.0, options.sensorNoiseB);
+        plan.sensorNoiseScale[0] = kRawFull;
+        plan.sensorNoiseScale[1] = kRawHalf;
+        result.noiseModel = "given";
+    } else if (!options.cameraRGB) {
+        double iso = m.exposure.iso;
+        if (m.exposure.canonHighlightTonePriority > 0)
+            iso /= 2;
+        if (m.exposure.fujiDynamicRange == 200)
+            iso /= 2;
+        else if (m.exposure.fujiDynamicRange == 400)
+            iso /= 4;
+        const NoiseProfileMatch match = darktableNoiseProfile(options.noiseProfiles, m.make, m.model, iso);
+        double s = 0, o = 0;
+        if (match.found) {
+            const int kind = m.cfaSize == 6 ? 1 : 0;
+            plan.sensorNoise[0] = match.a;
+            plan.sensorNoise[1] = match.b;
+            plan.sensorNoiseScale[0] = kDarktableFull[kind];
+            plan.sensorNoiseScale[1] = kDarktableHalf[kind];
+            result.noiseModel = "darktable's " + match.camera;
+        } else if (result.dng && dngNoiseProfile(path, s, o)) {
+            plan.sensorNoise[0] = s;
+            plan.sensorNoise[1] = std::max(0.0, o);
+            plan.sensorNoiseScale[0] = kRawFull;
+            plan.sensorNoiseScale[1] = kRawHalf;
+            result.noiseModel = "the DNG's NoiseProfile";
+        }
+    }
+
     // the image area: as given, else Apple's crop for the camera's mode,
     // else the decoder's
     const int *crop = profile ? profile->cropFor(m.width, m.height) : nullptr;
@@ -629,13 +861,72 @@ DecodePlan planDecode(const std::string &path, const DecodeOptions &options)
     return plan;
 }
 
+// How many of the mosaic's pixels each way a print's decode averages into
+// one (DecodeOptions::nearSize): whole blocks of the pattern, a Bayer quad's 2
+// or X-Trans's 3 (each 3 x 3 of it holds every colour), as many as leave the
+// long side at least four times the size asked for; 0 for none.
+int binning(const DecodePlan &plan)
+{
+    const DecodeOptions &options = plan.options;
+    if (!options.nearSize || options.maxDimension <= 0 || options.cameraRGB)
+        return 0;
+    const int block = plan.cfaSize == 2 ? 2 : 3;
+    const int b = std::max(plan.width, plan.height) / (4 * options.maxDimension) / block * block;
+    return b >= block ? b : 0;
+}
+
+// The lens's distortion for the picture made `b` times smaller.
+Distortion binnedDistortion(Distortion d, int b)
+{
+    d.radius /= float(b);
+    d.cx = (d.cx + 0.5) / b - 0.5;
+    d.cy = (d.cy + 0.5) / b - 0.5;
+    return d;
+}
+
 DecodedPicture decodePlan(DecodePlan &&plan)
 {
-    DecodedPicture result = std::move(plan.result);
     const DecodeOptions &options = plan.options;
-    const int w = plan.width, h = plan.height, n = plan.cfaSize;
+    const int bin = binning(plan);
+    // the colour noise's and the sharpening bands' size against the
+    // luminance's, while the plan is whole
+    PictureNoise noise, model;
+    const bool detailSteps = !bin && !options.cameraRGB;
+    if (detailSteps && (options.colourNoiseReduction || options.sharpening))
+        frameNoiseRatios(plan, noise);
+    const bool modelled = detailSteps && plan.sensorNoise[0] >= 0;
+    if (modelled) {
+        model = sensorNoise(plan, plan.sensorNoise[0], plan.sensorNoise[1]);
+        scaleNoise(model, plan.sensorNoiseScale);
+    }
+    DecodedPicture result = std::move(plan.result);
+    const int n = plan.cfaSize;
+    const int w = bin ? plan.width / bin : plan.width, h = bin ? plan.height / bin : plan.height;
     std::vector<float3> rgb;
-    if (n == 2) {
+    if (bin) {
+        // each colour's mean over the block: the colour a demosaic would
+        // give the block on average, without its edges' artefacts
+        rgb.resize(size_t(w) * h);
+        const int mw = plan.width;
+        parallelRows(h, [&](int begin, int end) {
+            for (int y = begin; y < end; ++y)
+                for (int x = 0; x < w; ++x) {
+                    float3 sum;
+                    int count[3] = {0, 0, 0};
+                    for (int dy = 0; dy < bin; ++dy) {
+                        const int my = y * bin + dy;
+                        for (int dx = 0; dx < bin; ++dx) {
+                            const int mx = x * bin + dx;
+                            const int c = plan.cfa[my % n][mx % n];
+                            sum[c] += plan.mosaic[size_t(my) * mw + mx];
+                            ++count[c];
+                        }
+                    }
+                    rgb[size_t(y) * w + x] = {sum.x / float(std::max(count[0], 1)), sum.y / float(std::max(count[1], 1)),
+                                              sum.z / float(std::max(count[2], 1))};
+                }
+        });
+    } else if (n == 2) {
         const int bayer[2][2] = {{plan.cfa[0][0], plan.cfa[0][1]}, {plan.cfa[1][0], plan.cfa[1][1]}};
         demosaicMHC(plan.mosaic, w, h, bayer, rgb);
     } else {
@@ -657,8 +948,14 @@ DecodedPicture decodePlan(DecodePlan &&plan)
     // the detail steps, on the demosaic's grid before the lens's warp, with
     // the noise measured once, here
     const bool repair = options.falseColour || options.colourNoiseReduction;
-    if (!options.cameraRGB && (repair || options.sharpening)) {
-        const PictureNoise noise = measureNoise(rgb, w, h);
+    if (!bin && !options.cameraRGB && (repair || options.sharpening)) {
+        const PictureNoise measured = measureNoise(rgb, w, h);
+        result.measuredNoise[0] = measured.full.a;
+        result.measuredNoise[1] = measured.full.b;
+        result.measuredNoise[2] = measured.half.a;
+        result.measuredNoise[3] = measured.half.b;
+        noise.full = modelled ? cappedNoise(measured.full, model.full) : measured.full;
+        noise.half = modelled ? cappedNoise(measured.half, model.half) : measured.half;
         result.noise[0] = noise.full.a;
         result.noise[1] = noise.full.b;
         result.noise[2] = noise.half.a;
@@ -668,15 +965,16 @@ DecodedPicture decodePlan(DecodePlan &&plan)
         if (options.falseColour)
             suppressFalseColour(rgb, w, h);
         if (options.colourNoiseReduction)
-            reduceColourNoise(rgb, w, h, noise.half);
+            reduceColourNoise(rgb, w, h, noise);
         if (options.sharpening)
-            sharpenCapture(rgb, w, h, noise.full);
+            sharpenCapture(rgb, w, h, noise);
     }
 
-    correctDistortion(rgb, w, h, result.distortion);
+    correctDistortion(rgb, w, h, bin ? binnedDistortion(result.distortion, bin) : result.distortion);
 
     // upright
-    const int ow = plan.turnedWidth, oh = plan.turnedHeight;
+    const bool quarterTurn = plan.orientation == 6 || plan.orientation == 8;
+    const int ow = bin ? (quarterTurn ? h : w) : plan.turnedWidth, oh = bin ? (quarterTurn ? w : h) : plan.turnedHeight;
     if (plan.orientation != 1) {
         std::vector<float3> turned(rgb.size());
         const int orientation = plan.orientation;
@@ -692,8 +990,10 @@ DecodedPicture decodePlan(DecodePlan &&plan)
         });
         rgb.swap(turned);
     }
-    if (plan.scale < 1)
-        rgb = scaleDown(rgb, ow, oh, plan.outWidth, plan.outHeight, plan.scale);
+    // binned, the shrink is that much less, to the same size
+    const double scale = bin ? plan.scale * bin : plan.scale;
+    if (scale < 1)
+        rgb = scaleDown(rgb, ow, oh, plan.outWidth, plan.outHeight, scale);
 
     Dump &out = result.pixels;
     out.width = plan.outWidth;

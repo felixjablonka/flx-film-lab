@@ -1,5 +1,48 @@
 # Changelog
 
+## 2.4.0 (2026-12-10)
+
+Version 2.4 makes the sidebar's and the grid's prints faster and keeps them
+through updates, makes exports lighter, and gives the Windows app noise
+reduction and sharpening like the Mac's.
+
+### Faster
+- **Prints for the sidebar and the grid** are decoded at about four times
+  their size instead of at full size: 2.3 to 2.7 times quicker on the Mac,
+  with the same exposure and colour, and 0.35 s instead of 0.92 s for a 45 MP
+  RAW on Windows. They wait while the picture being edited opens or renders,
+  so a folder's first picture opens in 0.65 s instead of 1.0 s.
+- **Prints are kept through updates.** An update makes them again only when it
+  changes how they are made, not every time; until a new one is made, the one
+  before stays on screen.
+- **Exports use less time and memory** on the Mac: a 45 MP JPEG takes 1.1 s
+  instead of 1.5 s, and about 4 GB is given back after each one. The files are
+  the same to the byte.
+
+### Changed
+- **Credits:** the film profiles built for FLX Film Lab are credited to Felix
+  Jablonka, author of FLX Film Lab, in spektrafilm's profile format and for
+  its film model. `NOTICE.md` now says which film data is spektrafilm's, that
+  every stock's grain comes from its datasheet, and that each profile's
+  `datasource` names the values it takes from spektrafilm's profiles.
+
+### Fixed
+- **No lighter patch on the prints of some old iPhone DNGs,** on the Mac.
+
+### FLX Film Lab for Windows: detail like the Mac's
+- **Noise reduction keeps colour.** It now works in linear light; before, it
+  lowered the blue of textured areas by up to 6% and of the darkest areas by
+  8%. At low ISO a picture's colour detail stays as it was, and at high ISO
+  the colour blotches are at the Mac's level.
+- **Sharpening matches the Mac's:** measured on Apple's decode, within a few
+  percent of it at ISO 100 and at 3200, with under half its overshoot.
+- **Camera noise profiles** from darktable, for some 400 cameras, keep a
+  picture full of fine texture, such as foliage, from being taken for noise
+  and losing its colour detail and sharpness.
+- **Sharper lens correction:** the corrected frame is resampled with
+  Lanczos-3 instead of a bicubic, as sharp as Apple's decode, without dark
+  rings round lights.
+
 ## 2.3.0 (2026-12-09)
 
 Version 2.3 adds a grid for culling, duplicates for a second edit of the

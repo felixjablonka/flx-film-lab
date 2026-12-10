@@ -13,11 +13,10 @@ constexpr float kR = 0.2627f, kG = 0.6780f, kB = 0.0593f;     // Rec.2020's lumi
 
 float luminance(const float3 &p) { return kR * p.x + kG * p.y + kB * p.z; }
 
-// Cube roots and powers in double, rounded to float: the Mac's and Windows's
+// Cube roots in double, rounded to float: the Mac's and Windows's
 // libraries round these differently in float, and alike once in double, so
 // the two decode alike
 float cubeRoot(float v) { return float(std::cbrt(double(v))); }
-float power(float v, double e) { return float(std::pow(double(v), e)); }
 
 // n items split over the cores.
 void parallel(int n, const std::function<void(int, int)> &body)
@@ -114,7 +113,7 @@ std::vector<float> gaussianKernel(float sigma)
 
 } // namespace
 
-std::vector<float> sharpeningKernel(float radius) { return gaussianKernel(radius); }
+std::vector<float> detailGaussian(float sigma) { return gaussianKernel(sigma); }
 
 float Noise::variance(float y) const { return float(std::max(1e-12, a * std::max(double(y), 0.0) + b)); }
 
@@ -313,21 +312,89 @@ void suppressFalseColour(std::vector<float3> &rgb, int w, int h)
     });
 }
 
-void reduceColourNoise(std::vector<float3> &rgb, int w, int h, const Noise &noise)
+namespace {
+
+// The guided filter's slopes and offsets for the two chroma planes over
+// their guide, at half size (He and Sun's fast form), each then the mean over
+// the window again, with the share of what the fit leaves that is kept.
+// A window's slope is drawn towards the window's own colour, its mean chroma
+// over its mean light, by the edge threshold: as far as the guide varies
+// within its noise, the colour stays the window's and only the light varies
+// pixel to pixel. Drawn towards none (He's), the slope flattened a warm
+// colour's chroma, which falls as the light rises, so a window's dark pixels
+// took its bright pixels' chroma: DSC_3708's darkest areas lost 8% of their
+// blue at ISO 3200. The colour is trusted as far as the window's light stands
+// above three times its noise.
+struct ChromaFit {
+    std::vector<float> a1, b1, a2, b2;
+    std::vector<float> keep1, keep2;
+};
+
+ChromaFit fitChroma(const std::vector<float> &guide, const std::vector<float> &c1, const std::vector<float> &c2,
+                    int sw, int sh, int r, const PictureNoise &noise)
+{
+    const size_t sn = size_t(sw) * sh;
+    const std::vector<float> meanI = boxMean(guide, sw, sh, r);
+    std::vector<float> scratch(sn);
+    for (size_t k = 0; k < sn; ++k)
+        scratch[k] = guide[k] * guide[k];
+    const std::vector<float> meanII = boxMean(scratch, sw, sh, r);
+    ChromaFit fit;
+    for (int channel = 0; channel < 2; ++channel) {
+        const std::vector<float> &p = channel == 0 ? c1 : c2;
+        const std::vector<float> meanP = boxMean(p, sw, sh, r);
+        for (size_t k = 0; k < sn; ++k)
+            scratch[k] = p[k] * guide[k];
+        const std::vector<float> meanIP = boxMean(scratch, sw, sh, r);
+        for (size_t k = 0; k < sn; ++k)
+            scratch[k] = p[k] * p[k];
+        const std::vector<float> meanPP = boxMean(scratch, sw, sh, r);
+        std::vector<float> a(sn), b(sn), keep(sn);
+        for (size_t k = 0; k < sn; ++k) {
+            const float level = meanI[k], var = noise.half.variance(level);
+            const float varI = std::max(0.0f, meanII[k] - level * level);
+            const float cov = meanIP[k] - level * meanP[k];
+            const float varP = std::max(0.0f, meanPP[k] - meanP[k] * meanP[k]);
+            const float epsilon = kChromaEdge * var;
+            const float trust = level > 0 ? level * level / (level * level + 9 * var) : 0.0f;
+            const float own = level > 0 ? meanP[k] / level * trust : 0.0f;
+            a[k] = (cov + epsilon * own) / (varI + epsilon);
+            b[k] = meanP[k] - a[k] * level;
+            // what the fit leaves in the window against the colour noise there
+            const float left = std::max(varP - 2 * a[k] * cov + a[k] * a[k] * varI, 1e-20f);
+            keep[k] = std::max(0.0f, 1 - kChromaKeep * noise.chroma[channel] * var / left);
+        }
+        (channel == 0 ? fit.a1 : fit.a2) = boxMean(a, sw, sh, r);
+        (channel == 0 ? fit.b1 : fit.b2) = boxMean(b, sw, sh, r);
+        (channel == 0 ? fit.keep1 : fit.keep2) = boxMean(keep, sw, sh, r);
+    }
+    return fit;
+}
+
+// A plane of half another's size, brought up to that size's pixel (x, y):
+// bilinear, the larger's pixel centre at (x - 0.5) / 2 in the smaller.
+float upAt(const std::vector<float> &v, int sw, int sh, int x, int y)
+{
+    const float sy = std::clamp((y - 0.5f) / 2, 0.0f, float(sh - 1));
+    const int y0 = int(sy), y1 = std::min(y0 + 1, sh - 1);
+    const float fy = sy - float(y0);
+    const float sx = std::clamp((x - 0.5f) / 2, 0.0f, float(sw - 1));
+    const int x0 = int(sx), x1 = std::min(x0 + 1, sw - 1);
+    const float fx = sx - float(x0);
+    const float top = v[size_t(y0) * sw + x0] * (1 - fx) + v[size_t(y0) * sw + x1] * fx;
+    const float bottom = v[size_t(y1) * sw + x0] * (1 - fx) + v[size_t(y1) * sw + x1] * fx;
+    return top * (1 - fy) + bottom * fy;
+}
+
+} // namespace
+
+void reduceColourNoise(std::vector<float3> &rgb, int w, int h, const PictureNoise &noise)
 {
     // the guide and the chroma at half size (the fast guided filter, He and
     // Sun): their means over 2 x 2
     const int sw = (w + 1) / 2, sh = (h + 1) / 2;
     const size_t sn = size_t(sw) * sh;
     std::vector<float> guide(sn), c1(sn), c2(sn);
-    std::vector<float> full(size_t(w) * h);           // the full-size guide
-    parallel(h, [&](int begin, int end) {
-        for (int y = begin; y < end; ++y)
-            for (int x = 0; x < w; ++x) {
-                const float3 &p = rgb[size_t(y) * w + x];
-                full[size_t(y) * w + x] = kR * cubeRoot(p.x) + kG * cubeRoot(p.y) + kB * cubeRoot(p.z);
-            }
-    });
     parallel(sh, [&](int begin, int end) {
         for (int y = begin; y < end; ++y)
             for (int x = 0; x < sw; ++x) {
@@ -339,10 +406,10 @@ void reduceColourNoise(std::vector<float3> &rgb, int w, int h, const Noise &nois
                         if (fx >= w || fy >= h)
                             continue;
                         const float3 &p = rgb[size_t(fy) * w + fx];
-                        const float i = full[size_t(fy) * w + fx];
+                        const float i = luminance(p);
                         g += i;
-                        a += cubeRoot(p.x) - i;
-                        b += cubeRoot(p.z) - i;
+                        a += p.x - i;
+                        b += p.z - i;
                         ++count;
                     }
                 const size_t k = size_t(y) * sw + x;
@@ -352,151 +419,185 @@ void reduceColourNoise(std::vector<float3> &rgb, int w, int h, const Noise &nois
             }
     });
 
-    // a window of 5 x 5 at half size, some 10 x 10 at full size, on a picture
+    // a window of 7 x 7 at half size, some 14 x 14 at full size, on a picture
     // 6000 wide, and as large on others: wider takes the colour of small
-    // details with the noise
-    const int r = std::max(1, int(std::lround(2.0 * std::max(w, h) / 6000)));
-    const std::vector<float> meanI = boxMean(guide, sw, sh, r);
-    std::vector<float> square(sn);
-    for (size_t k = 0; k < sn; ++k)
-        square[k] = guide[k] * guide[k];
-    std::vector<float> varI = boxMean(square, sw, sh, r);
-    for (size_t k = 0; k < sn; ++k) {
-        varI[k] = std::max(0.0f, varI[k] - meanI[k] * meanI[k]);
-        // an edge: the guide's variance over (3 sigma)^2 of its noise. The
-        // guide being cube roots, its noise's variance is the luminance's over
-        // 9 Y^(4/3), and nine times that is the luminance's over Y^(4/3)
-        const float level = std::max(power(std::max(meanI[k], 0.0f), 3), 1e-5f);
-        square[k] = noise.variance(level) / power(level, 4.0 / 3);
-    }
-    const std::vector<float> &epsilon = square;
-    // a and b for each chroma, then their means
-    std::vector<float> a1(sn), b1(sn), a2(sn), b2(sn);
-    for (int channel = 0; channel < 2; ++channel) {
-        std::vector<float> &p = channel == 0 ? c1 : c2;
-        std::vector<float> &a = channel == 0 ? a1 : a2, &b = channel == 0 ? b1 : b2;
-        const std::vector<float> meanP = boxMean(p, sw, sh, r);
-        for (size_t k = 0; k < sn; ++k)
-            p[k] *= guide[k];
-        const std::vector<float> meanIP = boxMean(p, sw, sh, r);
-        for (size_t k = 0; k < sn; ++k) {
-            a[k] = (meanIP[k] - meanI[k] * meanP[k]) / (varI[k] + epsilon[k]);
-            b[k] = meanP[k] - a[k] * meanI[k];
-        }
-        a = boxMean(a, sw, sh, r);
-        b = boxMean(b, sw, sh, r);
-    }
-    // at full size: a and b brought up, applied to the full-size guide; the
-    // guide, the luminance of the cube roots, kept as it is
+    // details with the noise; narrower left blotches of its size at ISO 3200
+    const int r = std::max(1, int(std::lround(3.0 * std::max(w, h) / 6000)));
+    const ChromaFit fit = fitChroma(guide, c1, c2, sw, sh, r, noise);
+
+    // at full size: a and b brought up, applied to the pixel's own luminance,
+    // which stays as it is
     parallel(h, [&](int begin, int end) {
         for (int y = begin; y < end; ++y) {
-            const float sy = std::clamp((y - 0.5f) / 2, 0.0f, float(sh - 1));
-            const int y0 = int(sy), y1 = std::min(y0 + 1, sh - 1);
-            const float fy = sy - float(y0);
             for (int x = 0; x < w; ++x) {
-                const float sx = std::clamp((x - 0.5f) / 2, 0.0f, float(sw - 1));
-                const int x0 = int(sx), x1 = std::min(x0 + 1, sw - 1);
-                const float fx = sx - float(x0);
-                auto up = [&](const std::vector<float> &v) {
-                    const float top = v[size_t(y0) * sw + x0] * (1 - fx) + v[size_t(y0) * sw + x1] * fx;
-                    const float bottom = v[size_t(y1) * sw + x0] * (1 - fx) + v[size_t(y1) * sw + x1] * fx;
-                    return top * (1 - fy) + bottom * fy;
-                };
-                const float i = full[size_t(y) * w + x];
                 float3 &p = rgb[size_t(y) * w + x];
+                const float i = luminance(p);
                 // The chroma may move a pixel's colour, never take a channel
-                // below black or below where the pixel had it: beside a bright
-                // light of one colour, the light's chroma came onto a dark
-                // pixel and took a channel far under (DSC_0805's lamps: blue
-                // to -7.8, magenta specks in the print). So it is drawn in
-                // towards the pixel's grey, i, until none goes lower.
-                const float lowest = std::min({0.0f, cubeRoot(p.x), cubeRoot(p.y), cubeRoot(p.z)});
-                const float dr = up(a1) * i + up(b1), db = up(a2) * i + up(b2), dg = -(kR * dr + kB * db) / kG;
+                // below black or below where the pixel had it, beyond three
+                // times the noise there: beside a bright light of one colour,
+                // the light's chroma came onto a dark pixel and took a channel
+                // far under (DSC_0805's lamps: blue to -7.8, magenta specks in
+                // the print). So it is drawn in towards the pixel's grey, i,
+                // until none goes lower. The noise's own excursions below
+                // black are left to it: held at black, a dark area's weakest
+                // channel was lifted on average (DSC_3708's shadows, blue by
+                // 1.4%).
+                const float lowest = std::min({0.0f, p.x, p.y, p.z}) - 3 * std::sqrt(noise.full.variance(i));
+                float dr = upAt(fit.a1, sw, sh, x, y) * i + upAt(fit.b1, sw, sh, x, y);
+                float db = upAt(fit.a2, sw, sh, x, y) * i + upAt(fit.b2, sw, sh, x, y);
+                // the colour detail kept: of what the pixel's chroma has beyond the fit
+                dr += upAt(fit.keep1, sw, sh, x, y) * (p.x - i - dr);
+                db += upAt(fit.keep2, sw, sh, x, y) * (p.z - i - db);
+                const float dg = -(kR * dr + kB * db) / kG;
                 float t = 1;
                 for (const float d : {dr, dg, db})
                     if (d < 0)
                         t = std::min(t, (i - lowest) / -d);
-                const float r3 = t < 1 ? i + t * dr : i + dr, b3 = t < 1 ? i + t * db : i + db;
-                const float g3 = (i - kR * r3 - kB * b3) / kG;
-                p = {r3 * r3 * r3, g3 * g3 * g3, b3 * b3 * b3};
+                const float red = i + t * dr, blue = i + t * db;
+                p = {red, (i - kR * red - kB * blue) / kG, blue};
             }
         }
     });
 }
 
-void sharpenCapture(std::vector<float3> &rgb, int w, int h, const Noise &noise, float radius, int iterations)
+namespace {
+
+// A picture's 4x4 block means (the last row or column of blocks shorter
+// where the picture does not divide), then their 3x3 means (the GPU's
+// boxMean of radius 1).
+std::vector<float3> regionalMeans(const std::vector<float3> &rgb, int w, int h)
+{
+    const int qw = (w + 3) / 4, qh = (h + 3) / 4;
+    std::vector<float3> blocks(size_t(qw) * qh), out(blocks.size());
+    parallel(qh, [&](int begin, int end) {
+        for (int j = begin; j < end; ++j)
+            for (int i = 0; i < qw; ++i) {
+                float3 sum;
+                int count = 0;
+                for (int y = 4 * j; y < std::min(h, 4 * j + 4); ++y)
+                    for (int x = 4 * i; x < std::min(w, 4 * i + 4); ++x) {
+                        sum += rgb[size_t(y) * w + x];
+                        ++count;
+                    }
+                blocks[size_t(j) * qw + i] = sum * (1.0f / float(count));
+            }
+    });
+    parallel(qh, [&](int begin, int end) {
+        for (int j = begin; j < end; ++j)
+            for (int i = 0; i < qw; ++i) {
+                // the window cut to the picture at its edges, as boxMean's
+                float3 sum;
+                int count = 0;
+                for (int dy = -1; dy <= 1; ++dy)
+                    for (int dx = -1; dx <= 1; ++dx)
+                        if (j + dy >= 0 && j + dy < qh && i + dx >= 0 && i + dx < qw) {
+                            sum += blocks[size_t(j + dy) * qw + i + dx];
+                            ++count;
+                        }
+                out[size_t(j) * qw + i] = sum * (1.0f / float(count));
+            }
+    });
+    return out;
+}
+
+// A quarter-size plane at a full-size pixel: bilinear, the full-size pixel's
+// centre at (x + 0.5) / 4 - 0.5 in the quarter's.
+float3 quarterAt(const std::vector<float3> &v, int qw, int qh, int x, int y)
+{
+    const float sx = std::clamp((x + 0.5f) / 4 - 0.5f, 0.0f, float(qw - 1)), sy = std::clamp((y + 0.5f) / 4 - 0.5f, 0.0f, float(qh - 1));
+    const int x0 = int(sx), y0 = int(sy), x1 = std::min(x0 + 1, qw - 1), y1 = std::min(y0 + 1, qh - 1);
+    const float fx = sx - float(x0), fy = sy - float(y0);
+    const float3 top = v[size_t(y0) * qw + x0] * (1 - fx) + v[size_t(y0) * qw + x1] * fx;
+    const float3 bottom = v[size_t(y1) * qw + x0] * (1 - fx) + v[size_t(y1) * qw + x1] * fx;
+    return top * (1 - fy) + bottom * fy;
+}
+
+} // namespace
+
+void sharpenCapture(std::vector<float3> &rgb, int w, int h, const PictureNoise &noise)
 {
     const size_t n = size_t(w) * h;
-    std::vector<float> y(n);
-    for (size_t i = 0; i < n; ++i)
-        y[i] = luminance(rgb[i]);
-    const std::vector<float> kernel = gaussianKernel(radius), box3 = {1 / 3.0f, 1 / 3.0f, 1 / 3.0f};
-    // tiles, with a margin each that the iterations' blurs cannot see across
-    const int tile = 384, halo = int(kernel.size() / 2) * 2 * iterations + 4;
-    const int tilesX = (w + tile - 1) / tile, tilesY = (h + tile - 1) / tile;
-    std::atomic<int> next{0};
-    parallel(std::max(1, int(std::thread::hardware_concurrency())), [&](int, int) {
-        std::vector<float> observed, estimate, blurred, ratio, scratch, mean, energy;
-        for (int t = next++; t < tilesX * tilesY; t = next++) {
-            const int x0 = (t % tilesX) * tile, y0 = (t / tilesX) * tile;
-            const int x1 = std::min(w, x0 + tile), y1 = std::min(h, y0 + tile);
-            const int bx0 = std::max(0, x0 - halo), by0 = std::max(0, y0 - halo);
-            const int bw = std::min(w, x1 + halo) - bx0, bh = std::min(h, y1 + halo) - by0;
-            const size_t bn = size_t(bw) * bh;
-            for (auto *v : {&observed, &estimate, &blurred, &ratio, &scratch, &mean, &energy})
-                v->resize(bn);
-            constexpr float kFloor = 1e-6f;
-            for (int j = 0; j < bh; ++j)
-                for (int i = 0; i < bw; ++i)
-                    observed[size_t(j) * bw + i] = std::max(y[size_t(by0 + j) * w + bx0 + i], kFloor);
-            // Richardson-Lucy: the estimate times the blur of how far the
-            // observed is from the estimate blurred
-            estimate = observed;
-            for (int k = 0; k < iterations; ++k) {
-                gaussian(estimate.data(), blurred.data(), scratch.data(), bw, bh, kernel);
-                for (size_t i = 0; i < bn; ++i)
-                    ratio[i] = observed[i] / std::max(blurred[i], kFloor);
-                gaussian(ratio.data(), blurred.data(), scratch.data(), bw, bh, kernel);
-                for (size_t i = 0; i < bn; ++i)
-                    estimate[i] *= blurred[i];
-            }
-            // the local detail: the deviation from the 3x3 mean, its energy
-            // over 3 x 3, against the noise's at the level
-            gaussian(observed.data(), mean.data(), scratch.data(), bw, bh, box3);
-            for (size_t i = 0; i < bn; ++i)
-                ratio[i] = (observed[i] - mean[i]) * (observed[i] - mean[i]);
-            gaussian(ratio.data(), energy.data(), scratch.data(), bw, bh, box3);
-            for (int j = y0; j < y1; ++j)
-                for (int i = x0; i < x1; ++i) {
-                    const size_t b = size_t(j - by0) * bw + (i - bx0);
-                    const float level = mean[b];
-                    float3 &p = rgb[size_t(j) * w + i];
-                    // Richardson-Lucy needs light everywhere: beside a pixel of
-                    // none or less (a demosaic's overshoot by a point of
-                    // light), it reads the blur wrongly and darkens the point
-                    bool positive = level > 0;
-                    for (int dy = -2; dy <= 2 && positive; ++dy)
-                        for (int dx = -2; dx <= 2 && positive; ++dx)
-                            positive = y[size_t(std::clamp(j + dy, 0, h - 1)) * w + std::clamp(i + dx, 0, w - 1)] > kFloor;
-                    if (!positive)
-                        continue;
-                    // the sharpened luminance kept within its 3x3 neighbours'
-                    // range (edges steeper, but no dark rim or bright halo) and
-                    // within half and twice the pixel's
-                    float lo = observed[b], hi = lo;
-                    for (int dy = -1; dy <= 1; ++dy)
-                        for (int dx = -1; dx <= 1; ++dx) {
-                            const int jj = std::clamp(j - by0 + dy, 0, bh - 1), ii = std::clamp(i - bx0 + dx, 0, bw - 1);
-                            lo = std::min(lo, observed[size_t(jj) * bw + ii]);
-                            hi = std::max(hi, observed[size_t(jj) * bw + ii]);
-                        }
-                    const float sharpened = std::clamp(std::clamp(estimate[b], lo, hi), 0.5f * observed[b], 2 * observed[b]);
-                    // detail well clear of the noise: at three times its
-                    // deviation sharpened at all, at six fully
-                    const float snr = std::sqrt(energy[b] / (noise.variance(level) * 8 / 9));
-                    const float m = std::clamp((snr - 3) / 3, 0.0f, 1.0f);
-                    p *= 1 + m * m * (3 - 2 * m) * (sharpened / observed[b] - 1);
-                }
-        }
+    std::vector<float> y(n), fine(n), wide(n), level(n), scratch(n);
+    parallel(h, [&](int begin, int end) {
+        for (int j = begin; j < end; ++j)
+            for (int i = 0; i < w; ++i)
+                y[size_t(j) * w + i] = luminance(rgb[size_t(j) * w + i]);
     });
+    auto blur = [&](const std::vector<float> &in, std::vector<float> &out, const std::vector<float> &taps) {
+        // along the rows, then down the columns, the edges clamped
+        const int r = int(taps.size() / 2);
+        parallel(h, [&](int begin, int end) {
+            for (int j = begin; j < end; ++j)
+                for (int i = 0; i < w; ++i) {
+                    float sum = 0;
+                    for (int t = -r; t <= r; ++t)
+                        sum += taps[size_t(t + r)] * in[size_t(j) * w + std::clamp(i + t, 0, w - 1)];
+                    scratch[size_t(j) * w + i] = sum;
+                }
+        });
+        parallel(h, [&](int begin, int end) {
+            for (int j = begin; j < end; ++j)
+                for (int i = 0; i < w; ++i) {
+                    float sum = 0;
+                    for (int t = -r; t <= r; ++t)
+                        sum += taps[size_t(t + r)] * scratch[size_t(std::clamp(j + t, 0, h - 1)) * w + i];
+                    out[size_t(j) * w + i] = sum;
+                }
+        });
+    };
+    blur(y, fine, gaussianKernel(kSharpenFine));
+    blur(y, wide, gaussianKernel(kSharpenWide));
+    blur(y, level, gaussianKernel(kSharpenLevel));
+    const std::vector<float3> before = regionalMeans(rgb, w, h);
+    parallel(h, [&](int begin, int end) {
+        for (int j = begin; j < end; ++j)
+            for (int i = 0; i < w; ++i) {
+                const size_t k = size_t(j) * w + i;
+                if (!(y[k] > 1e-6f))
+                    continue;
+                const float v = noise.full.variance(level[k]);
+                auto core = [&](float d, float share) {
+                    return d * d * d / (d * d + kSharpenCore * kSharpenCore * share * v + 1e-30f);
+                };
+                const float sharpened = std::max(
+                    y[k] + kSharpenAmount * (core(y[k] - fine[k], noise.bands[0]) + core(fine[k] - wide[k], noise.bands[1])),
+                    kSharpenFloor * y[k]);
+                rgb[k] *= sharpened / y[k];
+            }
+    });
+    // each channel's regional average put back
+    const std::vector<float3> after = regionalMeans(rgb, w, h);
+    const int qw = (w + 3) / 4, qh = (h + 3) / 4;
+    parallel(h, [&](int begin, int end) {
+        for (int j = begin; j < end; ++j)
+            for (int i = 0; i < w; ++i) {
+                const float3 b = quarterAt(before, qw, qh, i, j), a = quarterAt(after, qw, qh, i, j);
+                float3 &p = rgb[size_t(j) * w + i];
+                for (int c = 0; c < 3; ++c)
+                    if (b[c] > 1e-7f && a[c] > 1e-7f)
+                        p[c] *= std::clamp(b[c] / a[c], 0.5f, 2.0f);
+            }
+    });
+}
+
+void scaleNoise(PictureNoise &noise, const double (&scale)[2])
+{
+    noise.full.a *= scale[0];
+    noise.full.b *= scale[0];
+    noise.half.a *= scale[1];
+    noise.half.b *= scale[1];
+}
+
+Noise cappedNoise(const Noise &measured, const Noise &model)
+{
+    constexpr float kLevel = 0.1f;
+    const double ceiling = kSensorNoiseCap * model.variance(kLevel), at = measured.variance(kLevel);
+    if (!(model.variance(kLevel) > 1e-12f) || at <= ceiling)
+        return measured;
+    // the picture's own curve, scaled down to the ceiling: a model's shape
+    // is not to be trusted (darktable's read noise runs low on some cameras)
+    Noise held;
+    held.a = measured.a * ceiling / at;
+    held.b = measured.b * ceiling / at;
+    return held;
 }

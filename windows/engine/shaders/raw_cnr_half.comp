@@ -1,6 +1,6 @@
 #version 440
 // The colour noise's guided filter at half size: the guide's and the two
-// chromas' means over 2 x 2, and the products whose means the filter takes.
+// chromas' (R - Y, B - Y, linear) means over 2 x 2, and the products whose means the filter takes.
 // RawDetail's reduceColourNoise.
 
 layout(local_size_x = 16, local_size_y = 16) in;
@@ -8,9 +8,7 @@ layout(local_size_x = 16, local_size_y = 16) in;
 layout(binding = 0) uniform sampler2D src;
 layout(binding = 1) uniform sampler2D guide;        // full size
 layout(binding = 2, rgba32f) uniform writeonly image2D first;    // I, I^2, c1, c2
-layout(binding = 3, rgba32f) uniform writeonly image2D second;   // I c1, I c2
-
-float cubeRoot(float v) { return sign(v) * pow(abs(v), 1.0 / 3.0); }
+layout(binding = 3, rgba32f) uniform writeonly image2D second;   // I c1, I c2, c1^2, c2^2
 
 void main()
 {
@@ -28,13 +26,13 @@ void main()
             vec3 c = texelFetch(src, p, 0).rgb;
             float i = texelFetch(guide, p, 0).r;
             g += i;
-            a += cubeRoot(c.r) - i;
-            b += cubeRoot(c.b) - i;
+            a += c.r - i;
+            b += c.b - i;
             ++count;
         }
     g /= float(count);
     a /= float(count);
     b /= float(count);
     imageStore(first, gid, vec4(g, g * g, a, b));
-    imageStore(second, gid, vec4(g * a, g * b, 0.0, 0.0));
+    imageStore(second, gid, vec4(g * a, g * b, a * a, b * b));
 }

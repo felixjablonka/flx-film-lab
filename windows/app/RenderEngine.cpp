@@ -201,9 +201,11 @@ DecodedPicture RenderEngine::decode(const DecodeKey &key)
     options.temperature = float(key.temperature);
     options.tint = float(key.tint);
     options.maxDimension = key.maxDimension;
+    options.nearSize = key.nearSize;
     options.appleColour = m_data.appleColour.toStdString();
     options.lensfunDir = m_data.lensfun.toStdString();
     options.camerasXml = m_data.camerasXml.toStdString();
+    options.noiseProfiles = m_data.noiseProfiles.toStdString();
     QElapsedTimer clock;
     clock.start();
     DecodePlan plan = planDecode(QFileInfo(key.path).absoluteFilePath().toStdString(), options);
@@ -213,7 +215,9 @@ DecodedPicture RenderEngine::decode(const DecodeKey &key)
     // 7 GB for a 45 MP sensor: where the card has not that much free, the
     // CPU decodes it, by the same arithmetic.
     const qint64 need = qint64(plan.width) * plan.height * 160, free = gpuMemoryFree(m_rhi.get());
-    const bool onCPU = free >= 0 && need > free * 8 / 10;
+    // a print's binned decode is under a megapixel: the CPU's, and the GPU
+    // stays free for the picture being edited; one too small to bin, the GPU's
+    const bool onCPU = binning(plan) > 0 || (free >= 0 && need > free * 8 / 10);
     DecodedPicture picture = onCPU ? decodePlan(std::move(plan)) : m_decoder->decode(std::move(plan), &gpu);
     if (onCPU && qEnvironmentVariableIsSet("FLX_TIMING"))
         std::fprintf(stderr, "decode on the CPU: it needs %lld MB of the GPU's, which has %lld MB free\n",
