@@ -51,7 +51,7 @@ filters and illuminants (`shared.json`). The profiles come from two places:
   Film Lab's (item 3), Gold 200 and Ultramax 400 suggest another paper
   (item 14), and Vision3 200T and 500T are balanced for 3200 K (item 16).
 - **Profiles by Felix Jablonka, author of FLX Film Lab** (`profiles/`): the
-  other 57, built here from the manufacturers' published data, in
+  other 58, built here from the manufacturers' published data, in
   spektrafilm's profile format and for its film model, taking values from its
   profiles where a sheet gives none. Each profile's `datasource` names them
   (items 10, 11, 15, 17 and 18). They are CC BY-SA 4.0, as spektrafilm's
@@ -275,8 +275,11 @@ FLX Film Lab is *not* a faithful reproduction:
    technical information), Fujifilm Neopan 1600
    (Fujifilm AF3-608E), Fujifilm Neopan 100 Acros II (Fujifilm AF3-0258E), Agfa APX 25
    (Agfa's Professional range sheet), Agfa APX 100 and APX 400 (Agfa-Gevaert's
-   technical data for each, 1995, read beside the range sheet), and
-   Kodak Double-X 5222 (Kodak H-1-5222, editions of 2003 and 2022) and its
+   technical data for each, 1995, read beside the range sheet), Leica
+   Monopan 50 (Leica's technical data, June 2025, with ADOX's technical
+   description of HR-50, the same emulsion, 20 Nov 2018, for the
+   characteristic curve Leica does not plot; `tools/bake/leica_adox_sheets.py`),
+   and Kodak Double-X 5222 (Kodak H-1-5222, editions of 2003 and 2022) and its
    release print film Kodak 2302 (Kodak H-1-2302), in
    `profiles/` by
    `tools/bake/build_bw_profiles.py`. agx's own black-and-white work (its own

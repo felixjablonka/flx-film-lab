@@ -426,6 +426,20 @@ func clipFolders() async throws {
           "its clips by name, not its picture or notes, the first on screen: \(m.browser.items.map(\.name))")
     m.showNeighbour(1)
     check(await settled(m) && m.clip?.url == b && m.browser.current == b, "⌘↓ steps to the next")
+    do {
+        // where Export's and Export Selected's panels open (ExportDestination)
+        let exports = scratch.appendingPathComponent("Clip exports")
+        try fm.createDirectory(at: exports, withIntermediateDirectories: true)
+        let prefs = UserDefaults.standard
+        func path(_ url: URL?) -> String? { url?.resolvingSymlinksInPath().path }
+        let byClip = path(m.exportFolder) == path(dir) && path(m.exportSelectedFolder) == path(dir)
+        prefs.set(ExportDestination.ownFolder.rawValue, forKey: ExportDestination.key)
+        prefs.set(exports.path, forKey: ExportDestination.folderKey)
+        let own = path(m.exportFolder) == path(exports) && path(m.exportSelectedFolder) == path(exports)
+        prefs.removeObject(forKey: ExportDestination.key)
+        prefs.removeObject(forKey: ExportDestination.folderKey)
+        check(byClip && own, "Export and Export Selected open in the clip's folder, or a folder of one's own when Settings has one")
+    }
     // Their dates shot, for Sort By Date Shot: each movie's creation time
     // from its header, the time AVFoundation reads too, or its file's.
     let dates = FolderBrowser.shotDates([a, b, c], kind: .clips)

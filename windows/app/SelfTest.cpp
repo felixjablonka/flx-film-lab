@@ -1018,6 +1018,47 @@ void settingsChecks(MainWindow &window, Document &doc, const QString &scratch)
     settings->close();
 }
 
+// Settings' Export Folder (the Mac's ExportDestination): where Export and
+// Export Selected first offer to save, the folder of the picture or clip, as
+// before, or a folder of one's own while it is there.
+void exportFolderChecks(MainWindow &window, const QString &scratch)
+{
+    std::printf("export folder in settings\n");
+    SettingsDialog *settings = window.showSettings();
+    if (!settings)
+        return;
+    appSettings().remove("exportDestination");
+    appSettings().remove("exportDestinationFolder");
+    settings->showPage(SettingsDialog::Page::General);
+    settings->refresh();
+    const QString roll = QDir(scratch).filePath(QStringLiteral("Roll"));
+    const QString own = QDir(scratch).filePath(QStringLiteral("Exports"));
+    QDir().mkpath(own);
+    check(exportDestination() == ExportDestination::PictureFolder && exportStartFolder(roll) == roll
+              && !settings->exportFolderShown(),
+          QStringLiteral("with nothing set, Export and Export Selected open in the picture's folder, as before"));
+    settings->chooseExportFolder(own);
+    settings->chooseExportDestination(ExportDestination::OwnFolder);
+    QCoreApplication::processEvents();
+    settings->grab().save(QDir(scratch).filePath(QStringLiteral("settings-export-folder.png")));
+    check(exportStartFolder(roll) == QDir::cleanPath(own) && settings->exportFolderShown()
+              && settings->exportFolderText() == QDir::toNativeSeparators(QDir::cleanPath(own))
+              && !settings->exportFolderMissingShown(),
+          QStringLiteral("a folder of one's own: both open there, and Settings shows it: %1")
+              .arg(settings->exportFolderText()));
+    QDir(own).removeRecursively();
+    settings->refresh();
+    check(exportStartFolder(roll) == roll && settings->exportFolderMissingShown(),
+          QStringLiteral("a folder of one's own that is not there gives way to the picture's, and Settings says so"));
+    QDir().mkpath(own);
+    settings->chooseExportDestination(ExportDestination::PictureFolder);
+    check(exportStartFolder(roll) == roll && exportOwnFolder() == QDir::cleanPath(own) && !settings->exportFolderShown(),
+          QStringLiteral("back to the picture's folder, the folder of one's own kept to come back to"));
+    appSettings().remove("exportDestination");
+    appSettings().remove("exportDestinationFolder");
+    settings->refresh();
+}
+
 // Settings' Films tab (FilmSettings): every film ticked or not, in the Film
 // menu's groups; a film left out leaves the Stills and Motion menus, but not
 // while a picture uses it; a group hidden and every film shown again. The
@@ -1817,6 +1858,7 @@ int runSelfTest(MainWindow &window, Document &document, MotionDocument &motion, 
     toolbarChecks(window);
     menuChecks(window, document, scratch);
     settingsChecks(window, document, scratch);
+    exportFolderChecks(window, scratch);
     filmSettingsChecks(window, document, motion, scratch);
     filmAndPaperChecks(window, document, motion, pictures, scratch);
     orderChecks(window, document, motion, pictures, clips, scratch);

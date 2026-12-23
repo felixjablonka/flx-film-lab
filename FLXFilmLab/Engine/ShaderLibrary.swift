@@ -1,5 +1,6 @@
 import Foundation
 import Metal
+import os
 
 /// The app's shaders as Metal libraries: compiled ahead into `<name>.metallib`
 /// (build.sh, where the Metal compiler is installed), else compiled here from
@@ -11,7 +12,13 @@ import Metal
 /// whatever there is, to compare the two.
 enum ShaderLibrary {
     /// The libraries this process loaded compiled ahead, by name: for the checks.
-    nonisolated(unsafe) private(set) static var loadedAhead: Set<String> = []
+    static var loadedAhead: Set<String> { noted.withLock { $0 } }
+
+    /// `loadedAhead`'s names, with their lock: renderers are made on threads of
+    /// their own (the editor's, the sidebar's, an export's, a clip's), often at
+    /// once as the app opens. Held for the set alone, so that their libraries
+    /// still load side by side.
+    private static let noted = OSAllocatedUnfairLock(initialState: Set<String>())
 
     /// `name`'s library: compiled ahead if there is one, else `source()`
     /// compiled with `options`. `sourcePath` is the source's path in the
@@ -30,7 +37,7 @@ enum ShaderLibrary {
                     continue    // older than the source it was compiled from
                 }
                 if let library = try? device.makeLibrary(URL: url) {
-                    loadedAhead.insert(name)
+                    noted.withLock { _ = $0.insert(name) }
                     return library
                 }
             }

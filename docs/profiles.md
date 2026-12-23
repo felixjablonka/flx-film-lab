@@ -559,6 +559,34 @@ carries the one layer three times, each with a third of its density.
   T-Max P3200's, the Kodak film of its class, estimates: the MTF as Kodak
   measures it, and the granularity, 18, pushed from its ISO development to EI
   3200 as P3200's is: 20.2.
+- **Leica Monopan 50** (Leica's technical data, June 2025;
+  `leica_adox_sheets.py`) is ADOX HR-50 under Leica's name: the two sheets
+  agree on everything both give (ISO 50/18°, super-panchromatic to 780 nm, 280
+  lines/mm at 1000:1, a 0.1 mm PET base, the reciprocity and development
+  tables), and their spectral plots are one curve, within 0.03 of each other.
+  Leica plots no characteristic curve, so it is ADOX's (20 Nov 2018), the curve
+  "with ADOX SPEED BOOST", the film as sold, in FX-39 1+9 for 7 1/4 minutes,
+  read off its vectors. ADOX labels the density but not the log E: eight equal
+  columns, taken as half a decade each, at which the curve's straight part
+  measures 0.66 where both development tables give FX-39 gamma 0.65. (At
+  0.645 decades a column its steepest point would read 0.65, but then its
+  density would rise only 0.50 over the 1.30 decades past its speed point,
+  where ISO's contrast for a speed rating is 0.80; half a decade gives 0.72.)
+  The curve tops out at 1.50 over base and fog of 0.21, so the film prints
+  softer than Pan F Plus, open in the shadows, its highlights rolling off. Its
+  spectral sensitivity, read as relative log sensitivity as Ilford's
+  spectrograms are, peaks at 726 nm and runs on to 780: through Kodak's
+  Wratten filters it gives yellow (No. 8) 1.4x, orange (No. 22) 1.9x, red (No.
+  25) 2.4x, green (No. 58) 8.7x and blue (No. 47) 12x. Neither sheet gives
+  factors; ADOX's distributor says a light infrared filter costs it a stop.
+  Neither gives a granularity or an MTF. Rollei's RPX 25 is taken as its base
+  film, which its sheets bear out (a 5 um silver-rich layer on 100 um PET over
+  an anti-halation underlayer, 260 lines/mm at 1000:1; ISO 25 and panchromatic
+  to about 740 nm, which ADOX's boost lifts to ISO 50 and sensitises on to 780):
+  its RMS granularity, 8, is taken. The MTF is T-Max 100's (200 lines/mm at
+  1000:1, the finest of the films with a measured one) moved along frequency by
+  280/200, as Polacolor's is by resolving power: 1.10 at 50 cycles/mm against
+  T-Max 100's 1.01, the same up to 20. Both are estimates.
 - **Fujifilm Neopan 1600** (AF3-608E): spectral sensitivity and the D-76 curve
   at 7 1/2 minutes, Fujifilm's time for EI 1600, traced off scanned line art
   on its own grid.

@@ -47,6 +47,10 @@ Each stock from its maker's own sheet in `film spec sheets/`:
   Kodak 2302, the release print film it is printed on (H-1-5222 in its
   editions of 2003 and 2022, H-1-2302): `kodak_bw_cine_sheets`. 2302 is the
   first black-and-white print film here, projected like agx's 2383.
+- Leica Monopan 50 (Leica Camera AG, technical data, June 2025): the
+  spectral sensitivity, a vector plot; Leica plots no characteristic curve,
+  and ADOX's sheet for HR-50 (20 Nov 2018), the same emulsion, gives it, in
+  FX-39, also vectors (`leica_adox_sheets`).
 
 Unlike `build_profiles.py`, nothing here is inherited from a donor: a
 black-and-white emulsion is one silver layer with a flat spectral density, so
@@ -120,6 +124,11 @@ Choices the datasheets leave open, and how they are made here:
   motion picture films' does: its own exposure table, worked through for an
   18% grey card, gives exactly that, not the 8.1/EI of a reflected-light
   meter's mid-tone.
+- Monopan 50's curve comes off ADOX's HR-50 sheet, whose log E axis is
+  unlabelled, eight equal columns: taken as half a decade each, at which the
+  curve's straight part measures 0.66, where both development tables give
+  FX-39 1+9 at 7 1/4 minutes gamma 0.65 (`leica_adox_sheets` says why not
+  the 0.645 decades that would make its steepest point read 0.65).
 - 2302's sheet disagrees with itself about its contrast. Its control gamma is
   2.4 to 2.6, and its gamma-against-time plot reaches the middle, 2.5, at 6.52
   minutes, which is the development taken (interpolated between its 5 and 7
@@ -277,6 +286,12 @@ DOUBLEX = Film("kodak_double_x_5222", "Kodak Double-X 5222", DOUBLE_X_EI,
                 "names ('for development to a gamma of 0.65'), daylight exposure, Status M (blue) density; its "
                 "spectral sensitivity and MTF off the vector plots of the edition of 10/2003 (H-1-5222), which "
                 "the 3-22 edition's bitmaps repeat.")
+MONOPAN = Film("leica_monopan_50", "Leica Monopan 50", 50,
+               "Leica Camera AG, LEICA MONOPAN 50 technical data (June 2025), with ADOX's technical description of "
+               "HR-50 (20 Nov 2018), the same emulsion, for the characteristic curve Leica does not plot: ADOX "
+               "FX-39 1+9, 7 1/4 min at 20 C, gamma 0.65 in both sheets' development tables, the curve 'with "
+               "ADOX SPEED BOOST', the film as sold; its unlabelled log E axis taken as half a decade a column, "
+               "at which its straight part measures 0.66.")
 PAPER_STOCK = "ilford_multigrade_rc_deluxe"
 PAPER_NAME = "Ilford Multigrade RC Deluxe"
 PRINT_2302_STOCK = "kodak_2302"
@@ -537,6 +552,14 @@ def acros_ii_sheet() -> tuple[np.ndarray, np.ndarray]:
     import fujifilm_bw_sheets as fuji
     spectral = _without_daylight_5400(fuji.spectrogram())
     return spectral, fuji.characteristic_curves("Microfine")[fuji.MICROFINE_EI100_MINUTES]
+
+
+def monopan_sheet() -> tuple[np.ndarray, np.ndarray]:
+    """(wavelength, log sensitivity) off Leica's MONOPAN 50 sheet and (log E,
+    density) off ADOX's HR-50 sheet, the same emulsion (`leica_adox_sheets`):
+    the curve with ADOX's SPEED BOOST, in FX-39."""
+    import leica_adox_sheets as la
+    return la.spectral_sensitivity(), la.characteristic_curve("speed boost")
 
 
 def _bitmap(pdf: str, page: int, index: int) -> np.ndarray:
@@ -1409,6 +1432,12 @@ def main() -> int:
                      "Spectral sensitivity: Ilford's wedge spectrogram to tungsten light (2856K), read as relative "
                      "log sensitivity, as the other HARMAN sheets' are; it runs on to about 690 nm.",
                      metered_at=DELTA3200_EI, axis_offset=offset, axis_note=note, created="2026-11-22"))
+    spectral, curve = monopan_sheet()
+    write(build_film(MONOPAN, spectral, curve,
+                     "Spectral sensitivity: Leica's plot, labelled log D and read as relative log sensitivity, as "
+                     "Ilford's spectrograms are; ADOX's HR-50 sheet plots the same curve, within 0.03 from 400 to "
+                     "750 nm. Super-panchromatic: it peaks at 726 nm and runs on to 780.",
+                     created="2026-12-20"))
     spectral, curves = multigrade_sheet()
     rc = build_paper(spectral, curves)
     write(rc)

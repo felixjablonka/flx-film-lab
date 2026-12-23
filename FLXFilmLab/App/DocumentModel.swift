@@ -134,6 +134,8 @@ final class DocumentModel: ObservableObject {
     /// View > Grid): the editor's place while it shows.
     @Published var showsGrid = false
     @Published var showsExportPanel = false
+    /// Where Export's panel opens, set as it is asked for (`askToExport`).
+    private(set) var exportPanelFolder: URL?
     @Published var showsPresetNaming = false
     @Published var showsLongEdgeSheet = false
     /// The original of the picture on screen, whole, at the preview's size.
@@ -1065,6 +1067,17 @@ final class DocumentModel: ObservableObject {
         browser.thumbnails.refresh(changed)
         prefetchNeighbours()
     }
+
+    /// Export's panel, opening in the picture's folder or the person's own
+    /// (`ExportDestination`), as Settings has it now.
+    func askToExport() {
+        exportPanelFolder = ExportDestination.start(for: fileURL?.itemFolder, defaults)
+        showsExportPanel = true
+    }
+
+    /// Where Export Selected's panel opens: the folder on show, or the
+    /// person's own.
+    var exportSelectedFolder: URL? { ExportDestination.start(for: browser.folder, defaults) }
 
     /// Print every picture selected but the rejects at full size into
     /// `folder`, one after another, each with its own settings, or, never

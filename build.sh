@@ -23,7 +23,7 @@ cd "$(dirname "$0")"
 
 APP_NAME="FLX Film Lab"
 # The version a release is built as; the release workflow sets it from the tag.
-VERSION="${VERSION:-2.4.0}"
+VERSION="${VERSION:-2.5.0}"
 # The binary inside the bundle, which refuse_if_running looks for.
 EXECUTABLE="FLXFilmLab"
 # The oldest macOS this is built to run on, on Apple Silicon only (since 1.1.2;
@@ -49,6 +49,7 @@ ENGINE_SOURCES=(
   FLXFilmLab/Model/Recipe.swift
   FLXFilmLab/Model/StockChoice.swift
   FLXFilmLab/Model/ExportSize.swift
+  FLXFilmLab/Model/ExportDestination.swift
   FLXFilmLab/Model/PrintCurves.swift
   FLXFilmLab/Model/FrameGeometry.swift
   FLXFilmLab/Engine/FilmMath.swift

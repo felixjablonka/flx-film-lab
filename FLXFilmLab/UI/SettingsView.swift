@@ -36,6 +36,8 @@ private struct GeneralSettings: View {
     @AppStorage(PanelScale.key) private var textSize = PanelScale.standard.rawValue
     @AppStorage("vocabulary") private var vocabularyRaw = Vocabulary.photographic.rawValue
     @AppStorage(ImageLibrary.sidecarsKey) private var savesSidecars = false
+    @AppStorage(ExportDestination.key) private var exportDestination = ExportDestination.pictureFolder.rawValue
+    @AppStorage(ExportDestination.folderKey) private var exportFolderPath = ""
     @AppStorage(Exporter.ExportComment.editedWithKey) private var commentEditedWith = true
     @AppStorage(Exporter.ExportComment.filmKey) private var commentFilm = true
     @AppStorage(Exporter.ExportComment.paperKey) private var commentPaper = true
@@ -52,6 +54,36 @@ private struct GeneralSettings: View {
                                              filter: commentFilter)
         let said = Exporter.Provenance(recipe: recipe, comment: comment).description
         return said.isEmpty ? "Nothing is written there." : "For example: \(said)"
+    }
+
+    /// Choosing a folder of one's own with none set asks for one at once, and
+    /// goes back to the picture's folder if none is given. Until then Export
+    /// offers the picture's folder anyway (`ExportDestination.start`).
+    private var destination: Binding<String> {
+        Binding(get: { exportDestination },
+                set: { chosen in
+                    exportDestination = chosen
+                    guard chosen == ExportDestination.ownFolder.rawValue, exportFolderPath.isEmpty else { return }
+                    // the panel after the click that asked for it, not within it
+                    DispatchQueue.main.async {
+                        if !chooseExportFolder() { exportDestination = ExportDestination.pictureFolder.rawValue }
+                    }
+                })
+    }
+
+    /// The folder chooser, opening at the folder set; whether one was chosen.
+    @discardableResult
+    private func chooseExportFolder() -> Bool {
+        let panel = NSOpenPanel()
+        panel.canChooseDirectories = true
+        panel.canChooseFiles = false
+        panel.canCreateDirectories = true
+        panel.prompt = "Choose"
+        panel.message = "Choose the folder Export and Export Selected offer first"
+        if !exportFolderPath.isEmpty { panel.directoryURL = URL(fileURLWithPath: exportFolderPath, isDirectory: true) }
+        guard panel.runModal() == .OK, let url = panel.url else { return false }
+        exportFolderPath = url.path
+        return true
     }
 
     var body: some View {
@@ -76,6 +108,32 @@ private struct GeneralSettings: View {
             SwiftUI.Section("Library") {
                 Toggle("Save settings beside images", isOn: $savesSidecars)
                 note("Each picture's settings, or clip's look, and its flag also go into a small file beside it, DSC_0871.NEF.flx, which travels with the folder to another drive, another Mac or the Windows app. They are always kept in the app's library too; of the two, the newer counts.")
+            }
+            SwiftUI.Section("Export Folder") {
+                Picker("Export to", selection: destination) {
+                    Text("The same folder as the picture or clip").tag(ExportDestination.pictureFolder.rawValue)
+                    Text("A folder of your own").tag(ExportDestination.ownFolder.rawValue)
+                }
+                .pickerStyle(.radioGroup)
+                if exportDestination == ExportDestination.ownFolder.rawValue {
+                    HStack {
+                        Text(verbatim: exportFolderPath.isEmpty ? "No folder chosen"
+                                                                : (exportFolderPath as NSString).abbreviatingWithTildeInPath)
+                            .foregroundStyle(exportFolderPath.isEmpty ? .secondary : .primary)
+                            .lineLimit(1)
+                            .truncationMode(.middle)
+                            .help(exportFolderPath)
+                        Spacer()
+                        Button("Choose…") { chooseExportFolder() }
+                    }
+                    if !exportFolderPath.isEmpty,
+                       !ExportDestination.isFolder(URL(fileURLWithPath: exportFolderPath, isDirectory: true)) {
+                        Text("The folder is not there now: Export offers the picture's or clip's until it is back.")
+                            .font(.system(size: 10)).foregroundStyle(.orange)
+                            .fixedSize(horizontal: false, vertical: true)
+                    }
+                }
+                note("Where Export and Export Selected first offer to save, in Stills and Motion; the panel lets you choose another folder for one export either way. A folder of your own that is not there, on a drive taken away, gives way to the picture's or clip's until it is back.")
             }
             SwiftUI.Section("Comment in Exported Files") {
                 Toggle("Edited with FLX Film Lab", isOn: $commentEditedWith)

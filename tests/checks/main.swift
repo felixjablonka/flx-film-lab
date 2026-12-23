@@ -58,6 +58,15 @@ func baseRecipe(film: String) throws -> Recipe {
     return r
 }
 
+// What the check of renderers made at once (below) starts, a fresh process each
+// time: 16 renderers and clip pipelines at once, before this one's first.
+if CommandLine.arguments.contains("--renderers-at-once") {
+    DispatchQueue.concurrentPerform(iterations: 16) { i in
+        if i % 4 == 3 { _ = try! FramePipeline() } else { _ = try! Renderer() }
+    }
+    exit(ShaderLibrary.loadedAhead == ["flx", "motion"] ? 0 : 1)
+}
+
 let renderer = try Renderer()
 let stops: [Float] = [-2, -1, 0, 1, 2, 8]   // the last one is clear film / paper white
 renderer.setImage(greyWedge(stops), width: stops.count, height: 1)
@@ -72,6 +81,32 @@ do {
     check(ShaderLibrary.loadedAhead.contains("flx") == ahead,
           ahead ? "the engine's shaders load compiled ahead (build/shaders/flx.metallib)"
                 : "the engine's shaders compile from source (no library compiled ahead)")
+}
+
+print("renderers made at once, as the app makes the editor's, the sidebar's and a clip's")
+if ShaderLibrary.loadedAhead.contains("flx") {
+    // In processes of their own, for a library is noted (`loadedAhead`) as a
+    // process first loads it, which this one has: here, no number of renderers
+    // would do it again. Noted without a lock, as in 2.1 to 2.4, two at the
+    // same moment crashed ("Duplicate elements of type 'String' were found in
+    // a Set").
+    let starts = 40
+    var failed = 0
+    for _ in 0..<starts {
+        let child = Process()
+        child.executableURL = Bundle.main.executableURL
+        child.arguments = ["--renderers-at-once"]
+        child.standardError = FileHandle.nullDevice
+        try child.run()
+        let limit = DispatchWorkItem { child.terminate() }
+        DispatchQueue.global().asyncAfter(deadline: .now() + 60, execute: limit)
+        child.waitUntilExit()
+        limit.cancel()
+        if child.terminationReason != .exit || child.terminationStatus != 0 { failed += 1 }
+    }
+    check(failed == 0, "16 at once in \(starts) fresh processes: \(failed) of them failed")
+} else {
+    print("   skip no library compiled ahead")
 }
 
 print("exposure reaches the film stage")
@@ -1853,6 +1888,27 @@ do {
     let tooSmallRight = tooSmall.longEdge == ExportSize.standardLongEdge
     check(freshRight && setRight && backRight && tooSmallRight,
           "the export size kept between launches: full size first, a long edge set, kept while full size is chosen")
+
+    // Where Export and Export Selected first offer to save (ExportDestination).
+    let pictures = URL(fileURLWithPath: NSTemporaryDirectory()).appendingPathComponent("flx-checks-roll-\(getpid())")
+    let own = URL(fileURLWithPath: NSTemporaryDirectory()).appendingPathComponent("flx-checks-exports-\(getpid())")
+    try? FileManager.default.createDirectory(at: own, withIntermediateDirectories: true)
+    defer { try? FileManager.default.removeItem(at: own) }
+    let byPicture = ExportDestination.start(for: pictures, defaults) == pictures
+        && ExportDestination.current(defaults) == .pictureFolder
+    defaults.set(ExportDestination.ownFolder.rawValue, forKey: ExportDestination.key)
+    let noneSet = ExportDestination.start(for: pictures, defaults) == pictures
+    defaults.set(own.path, forKey: ExportDestination.folderKey)
+    let ownSet = ExportDestination.start(for: pictures, defaults)?.path == own.path
+    let gone = own.appendingPathComponent("taken away")
+    defaults.set(gone.path, forKey: ExportDestination.folderKey)
+    let goneFalls = ExportDestination.start(for: pictures, defaults) == pictures
+    defaults.set(own.path, forKey: ExportDestination.folderKey)
+    defaults.set(ExportDestination.pictureFolder.rawValue, forKey: ExportDestination.key)
+    let backToPicture = ExportDestination.start(for: pictures, defaults) == pictures
+        && ExportDestination.ownFolder(defaults)?.path == own.path
+    check(byPicture && noneSet && ownSet && goneFalls && backToPicture,
+          "Export first offers the picture's folder, or a folder of one's own while it is there, kept while the picture's is chosen")
 }
 
 print("the preview's decode keeps to the light that was there")

@@ -218,6 +218,15 @@ BW_RMS_GRANULARITY.update({
     # silver, stepped to Type 553's ISO 800 as Agfa's range steps with speed.
     "polaroid_polapan_pro_100": 4.0,
     "polaroid_553": apx_step(800, rms=4.0, at_iso=100.0),
+    # Leica and ADOX give no granularity for Monopan 50 / HR-50
+    # (`leica_adox_sheets`). Rollei's RPX 25 is taken as the same base film
+    # (Felix, 2026-12-20), and its sheets bear that out: a 5 um silver-rich
+    # layer on 100 um PET over an anti-halation underlayer, 260 lines/mm at
+    # 1000:1 against 280, nearly the same reciprocity. HR-50's own plot draws
+    # that base film beside it, which ADOX's SPEED BOOST lifts in the toe to
+    # ISO 50 and sensitises on to 780 nm (RPX 25 is ISO 25, panchromatic to
+    # about 740). Rollei measures RPX 25 RMS 8 (its sheets of 2015 and 2021).
+    "leica_monopan_50": 8.0,
 })
 
 

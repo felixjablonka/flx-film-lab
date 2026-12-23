@@ -178,6 +178,15 @@ SHEET_MTF = {"agfa_apx_25": lambda: (lambda c: c[c[:, 0] <= 50])(agfa_apx25_mtf(
              # 2022 edition's bitmap repeats it (`kodak_bw_cine_sheets`).
              "kodak_double_x_5222": lambda: (lambda c: c[c[:, 0] <= 50])(
                  __import__("kodak_bw_cine_sheets").double_x_mtf()),
+             # Leica and ADOX give no MTF for Monopan 50 / HR-50, only its
+             # resolving power, 280 lines/mm at 1000:1, the finest of any film
+             # here; Rollei's RPX 25, the same base film, gives 260 and no MTF
+             # either. It takes T-Max 100's measured curve (200 lines/mm at
+             # 1000:1, the finest of the films with one) moved along frequency
+             # by 280/200, as Polacolor's is moved by resolving power: 1.10 at
+             # 50 cycles/mm where T-Max 100 has 1.01, the same to 20. An estimate.
+             "leica_monopan_50": lambda: (lambda c: c[c[:, 0] <= 50])(
+                 kodak_t_max_100_mtf() * np.array([280 / 200, 1.0])),
              # Polaroid's prints, to 4 cycles/mm on the 4x5 print (`polaroid_sheets`)
              "polaroid_553": lambda: __import__("polaroid_sheets").type_553_mtf(),
              "polaroid_polapan_pro_100": lambda: __import__("polaroid_sheets").polapan_100_mtf()}

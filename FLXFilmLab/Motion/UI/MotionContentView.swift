@@ -185,7 +185,7 @@ enum MotionPanels {
         let panel = NSSavePanel()
         panel.allowedContentTypes = [.quickTimeMovie]
         panel.nameFieldStringValue = model.suggestedExportName
-        panel.directoryURL = model.clip?.url.deletingLastPathComponent()
+        panel.directoryURL = model.exportFolder
         if panel.runModal() == .OK, let url = panel.url { model.export(to: url) }
     }
 
@@ -207,6 +207,7 @@ enum MotionPanels {
         panel.canCreateDirectories = true
         panel.prompt = "Export Here"
         panel.message = "Choose where the \(count) clip\(count == 1 ? "" : "s") go, as \(model.look.export.title)"
+        panel.directoryURL = model.exportSelectedFolder
         if panel.runModal() == .OK, let url = panel.url { model.exportSelected(to: url) }
     }
 

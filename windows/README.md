@@ -153,6 +153,10 @@ size on the CPU (`DecodeOptions::nearSize`: 0.35 s at 45 MP on the PC, from
 in linear light, sharpening matched to Apple's, darktable's noise profiles as
 a ceiling on the noise measured, and lens correction by Lanczos-3 (below).
 
+Followed to the Mac's 2.5.0: Leica Monopan 50, which comes with the packs, and
+Settings' Export Folder (`exportStartFolder` in `app/AppSettings`), as the
+Mac's and under its keys.
+
 Past 12 MP the intermediates are half precision, as the Mac's. The shaped
 print (`apply_geometry`), dodge & burn (MaskRasterizer) and Glow's effects
 (Core Image kernels on the Mac) are ported with the app (below), and the RAW
@@ -346,7 +350,11 @@ panels are made again at the new size in their places, each section open or
 closed as it was left, so nothing they show is lost. Control names
 (Photographic or Darkroom, the Stills sliders; Motion's keep the
 photographic names, as on the Mac), Preview size, Save settings beside
-images, and the monitor's colour are there too, and the Comment in Exported
+images, and the monitor's colour are there too, the Export Folder
+(`ExportDestination`, the Mac's): where Export and Export Selected first
+offer to save, the folder of the picture or clip, as before, or a folder of
+one's own while it is there, the dialog free to choose another for one
+export; and the Comment in Exported
 Files (`ExportComment`, `engine/Provenance`): what an exported picture's EXIF
 comment says, and its description where the camera left none, and an
 exported clip's description, "Edited with FLX Film Lab. Film profile: Kodak
@@ -475,6 +483,9 @@ were, a double click on one counting once; the toolbar's Stills/Motion
 switch, in the middle of the window in both halves; and the menus, which
 the wheel does not change and which open with the choice ticked, and the
 status saying the photograph, and the film menu one column that scrolls;
+and Settings' Export Folder: the picture's folder with nothing set, a folder
+of one's own shown and offered, one that is gone giving way to the picture's
+and said to be gone, and the picture's again with one's own kept;
 and Settings' Films tab: films left out of the Stills and Motion film menus,
 a hidden film in use kept in them, a group hidden and every film shown again;
 and a folder listing its RAW files only, not the JPEGs and TIFFs beside them;

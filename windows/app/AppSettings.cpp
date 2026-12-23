@@ -3,6 +3,7 @@
 #include "Packs.h"
 
 #include <QCoreApplication>
+#include <QFileInfo>
 #include <QVariantMap>
 
 #include <memory>
@@ -155,6 +156,8 @@ constexpr const char *kCommentEditedWithKey = "exportCommentEditedWith";
 constexpr const char *kCommentFilmKey = "exportCommentFilm";
 constexpr const char *kCommentPaperKey = "exportCommentPaper";
 constexpr const char *kCommentFilterKey = "exportCommentFilter";
+constexpr const char *kExportDestinationKey = "exportDestination";       // "picture" or "folder", as the Mac keeps it
+constexpr const char *kExportDestinationFolderKey = "exportDestinationFolder";
 constexpr const char *kFolderOrderKey = "folderOrder";
 } // namespace
 
@@ -174,6 +177,42 @@ void setExportComment(const ExportComment &comment)
     appSettings().setValue(kCommentFilmKey, comment.film);
     appSettings().setValue(kCommentPaperKey, comment.paper);
     appSettings().setValue(kCommentFilterKey, comment.filter);
+}
+
+ExportDestination exportDestination()
+{
+    return appSettings().value(kExportDestinationKey).toString() == QStringLiteral("folder")
+               ? ExportDestination::OwnFolder
+               : ExportDestination::PictureFolder;
+}
+
+void setExportDestination(ExportDestination destination)
+{
+    appSettings().setValue(kExportDestinationKey, destination == ExportDestination::OwnFolder ? QStringLiteral("folder")
+                                                                                              : QStringLiteral("picture"));
+}
+
+QString exportOwnFolder()
+{
+    return appSettings().value(kExportDestinationFolderKey).toString();
+}
+
+void setExportOwnFolder(const QString &folder)
+{
+    if (folder.isEmpty())
+        appSettings().remove(kExportDestinationFolderKey);
+    else
+        appSettings().setValue(kExportDestinationFolderKey, folder);
+}
+
+QString exportStartFolder(const QString &itemFolder)
+{
+    if (exportDestination() == ExportDestination::OwnFolder) {
+        const QString own = exportOwnFolder();
+        if (!own.isEmpty() && QFileInfo(own).isDir())
+            return own;
+    }
+    return itemFolder;
 }
 
 bool foldersByDateShot()

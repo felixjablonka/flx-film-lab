@@ -13,6 +13,7 @@
 
 class Document;
 class LinkButton;
+class PathLabel;
 class QCheckBox;
 class QComboBox;
 class QLabel;
@@ -44,6 +45,16 @@ public:
     void chooseVocabulary(Vocabulary vocabulary);
     void choosePreviewSize(int pixels);
     void chooseSidecars(bool on);
+    // Where Export and Export Selected first offer to save (ExportDestination):
+    // a folder of one's own with none set asks for one at once, and goes back to
+    // the picture's folder if none is given. The folder as the dialog gives it.
+    void chooseExportDestination(ExportDestination destination);
+    void chooseExportFolder(const QString &folder);
+    // The folder's row as shown: "No folder chosen" or the folder; whether the
+    // row shows (a folder of one's own chosen), and the note that it is gone.
+    QString exportFolderText() const;
+    bool exportFolderShown() const;
+    bool exportFolderMissingShown() const;
     // What an exported picture's or clip's comment names (ExportComment).
     void chooseExportComment(const ExportComment &comment);
     // A film in the Film menu or left out; a group's films, every film with
@@ -85,6 +96,8 @@ private:
     QWidget *buildGeneral();
     QWidget *buildFilmAndPaper();
     QWidget *buildFilms();
+    // the folder chooser, opening at the folder set; whether one was chosen
+    bool askForExportFolder();
 
     Document &m_doc;
     Page m_page = Page::General;
@@ -93,6 +106,10 @@ private:
     Segmented *m_textSize;
     QComboBox *m_names, *m_preview;
     Switch *m_sidecars;
+    QRadioButton *m_exportPicture, *m_exportOwn;
+    QWidget *m_exportFolderRow;
+    PathLabel *m_exportFolder;
+    QLabel *m_exportFolderMissing;
     Switch *m_commentEditedWith, *m_commentFilm, *m_commentPaper, *m_commentFilter;
     QLabel *m_commentExample;
     QLabel *m_monitor;

@@ -94,6 +94,7 @@ NAMES = {
     "kodak_t_max_100": "TMAX100",
     "kodak_t_max_p3200": "TMXP3200",
     "kodak_double_x_5222": "DOUBLEX",
+    "leica_monopan_50": "MONOPAN",
     "polaroid_553": "POLA553",
     "polaroid_polapan_pro_100": "POLAPAN",
     "polaroid_polacolor_559": "POLA559",

@@ -1,5 +1,29 @@
 # Changelog
 
+## 2.5.0 (2026-12-23)
+
+Version 2.5 adds Leica Monopan 50, and a setting for the folder exports start
+in, on the Mac and on Windows.
+
+### New
+- **Leica Monopan 50,** a black-and-white film for ISO 50 that sees red out to
+  780 nm: skin and red things come out lighter than on most other
+  black-and-white films, and a red filter costs only about 1.3 stops. Built
+  from Leica's own sheet and, for the curve Leica does not plot, from ADOX's
+  sheet for HR-50, the same emulsion. Neither maker publishes its grain or its
+  sharpness curve: the grain is what Rollei measures for RPX 25, its base film,
+  and the sharpness T-Max 100's, moved up by the two films' resolving power.
+  With the camera filters, in Stills and in Motion.
+- **Choose the folder exports start in,** in Settings: the same folder as the
+  picture or clip, as before, or a folder of your own. Export and Export
+  Selected open there, in Stills and in Motion, and still let you pick another
+  for one export. While a folder of your own is not there, on a drive taken
+  away, the picture's or clip's is offered.
+
+### Fixed
+- **A rare crash as the Mac app opened,** possible since 2.1.0 when several
+  pictures were prepared at the same moment.
+
 ## 2.4.0 (2026-12-10)
 
 Version 2.4 makes the sidebar's and the grid's prints faster and keeps them

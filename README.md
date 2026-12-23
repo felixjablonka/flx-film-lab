@@ -5,7 +5,7 @@
 FLX Film Lab is a Mac and Windows app for shooting digital photos as if they
 were film.
 
-**Its films are physical models, not presets.** Each of its 60 film stocks,
+**Its films are physical models, not presets.** Each of its 61 film stocks,
 whether colour negative, slide, cinema, black and white or instant, is modelled
 from its manufacturer's datasheet. That means the spectral sensitivity of each
 layer, its characteristic curves and the dyes it forms, with the development
@@ -36,8 +36,8 @@ it is the same engine in C++ and Qt, with a RAW decoder of its own (*Windows*).
 - **The physics** is a port of [agx-emulsion / spektrafilm][agx] — real spectral
   sensitivities, characteristic curves and dye absorption spectra read off
   manufacturer datasheets, plus DIR couplers, halation and a stochastic grain
-  model. FLX Film Lab ships with 60 film stocks and 18 print stocks, among them
-  sixteen black-and-white films, two black-and-white papers, a black-and-white
+  model. FLX Film Lab ships with 61 film stocks and 18 print stocks, among them
+  seventeen black-and-white films, two black-and-white papers, a black-and-white
   print film and three Polaroid instant prints. Slides are read off a virtual
   light table rather than printed, white-balanced on the film base, as a
   projector or a scanner treats clear film.
@@ -108,7 +108,7 @@ a video mode. That is where most of the work in this repository went.
   colour to within 6e-4 (`tests/parity`). Its grain model, a count of the
   particles that develop in each emulsion layer, is where the app's grain starts
   (*Grain*).
-- **spektrafilm's data.** 14 of the 60 film stocks are spektrafilm's: Kodak
+- **spektrafilm's data.** 14 of the 61 film stocks are spektrafilm's: Kodak
   Portra 160, 400 and 800 (and Portra 800's two pushes), Ektar 100, Gold 200,
   Ultramax 400, the four Vision3 stocks, Verita 200D, and Fujifilm C200, Pro
   400H and X-TRA 400. They are used as they are, but for two changes. Their
@@ -175,8 +175,8 @@ a video mode. That is where most of the work in this repository went.
 - **Undo and redo**, one step per gesture, with a history for each image.
 - **Folders of pictures and clips**, with culling, batch paste and export, and
   settings kept between launches (*A folder of pictures*).
-- **53 more stocks, each from its own datasheet.**
-  - 42 film stocks spektrafilm does not have: Fujifilm Astia 100F, Provia
+- **54 more stocks, each from its own datasheet.**
+  - 43 film stocks spektrafilm does not have: Fujifilm Astia 100F, Provia
     400X, Velvia 50, Superia 1600, Superia Reala 100, Eterna Vivid 160T,
     Eterna 500T, Reala 500D, Neopan 100 Acros II and Neopan 1600; Kodak
     Kodachrome 25 and 200, Elite Chrome Extra Color 100, Elite Chrome 200,
@@ -184,7 +184,7 @@ a video mode. That is where most of the work in this repository went.
     T-Max 100, T-Max P3200 and Double-X 5222; Agfa Optima II 100, Portrait XPS
     160, APX 25, APX 100 and APX 400; Ilford HP5 Plus, Delta 100, Delta 400,
     Delta 3200, FP4 Plus, Pan F Plus and Ortho Plus; Konica Centuria Super
-    100, Centuria Super 1600 and Impresa 50; HARMAN Phoenix 200; and
+    100, Centuria Super 1600 and Impresa 50; Leica Monopan 50; HARMAN Phoenix 200; and
     Polaroid's peel-apart prints, 553, Polapan Pro 100 and Polacolor 559.
   - Tri-X pushed two stops, and Ilford's Multigrade papers, RC Deluxe and FB
     Classic.
@@ -209,7 +209,7 @@ a video mode. That is where most of the work in this repository went.
     engine changes, a share of the inhibitor that diffuses and a cap on its edge
     gain, and a grid sixteen times finer for inverting the couplers.
 - **Black and white.** spektrafilm's main line is colour only; its
-  black-and-white work sits on an unmerged branch. Here sixteen black-and-white
+  black-and-white work sits on an unmerged branch. Here seventeen black-and-white
   films, Tri-X's two-stop push, a silver paper and a silver print film are built
   from datasheets alone, as noted above. They run neutral through the
   three-layer engine, with grain and sharpness from Kodak's and Agfa's published
@@ -299,8 +299,9 @@ unless the camera or an editor left one, and an exported clip's description.
 Settings chooses what it says: *Edited with FLX Film Lab.*, the film profile,
 the paper or print film and the camera filter, or nothing at all (*Settings*).
 
-The format and the size are chosen beside Export in the toolbar, and kept
-between launches. The size is **Full Size**, or a long edge in pixels, 2048 to
+Export and Export Selected first offer the picture's own folder, or a folder of
+your own set in Settings (*Settings*). The format and the size are chosen beside
+Export in the toolbar, and kept between launches. The size is **Full Size**, or a long edge in pixels, 2048 to
 begin with; **Set Long Edge…** sets another, from 64 to 65,500. The short edge
 follows the picture's shape, and a picture smaller than the long edge is written
 at its own size, never enlarged. A smaller file is made from the full-size
@@ -562,8 +563,8 @@ like the masks, and stay out of LUTs.
 **Kodak Tri-X 400**, also pushed two stops, **Kodak T-Max 100** and **T-Max
 P3200**, **Ilford HP5 Plus**, **Ilford Delta 100**, **Delta 400** and **Delta
 3200**, **Ilford FP4 Plus**, **Ilford Pan F Plus**, **Ilford Ortho Plus**,
-**Fujifilm Neopan 100 Acros II** and **Neopan 1600**, and **Agfa APX 25**, **APX
-100** and **APX 400** print on **Ilford Multigrade RC Deluxe** (or the
+**Fujifilm Neopan 100 Acros II** and **Neopan 1600**, **Agfa APX 25**, **APX
+100** and **APX 400**, and **Leica Monopan 50** print on **Ilford Multigrade RC Deluxe** (or the
 fibre-based **Multigrade FB Classic**), and **Kodak Double-X 5222**, Kodak's
 motion picture negative, on its release print film, **Kodak 2302**, each built
 from its maker's datasheet (`docs/profiles.md`). Picking one moves the print
@@ -621,7 +622,9 @@ instead (*Settings*).
   10, and Delta 3200 T-Max P3200's 18; FP4 Plus, Pan F Plus and Ortho Plus,
   classical emulsions as HP5's is, its 17 stepped to their speeds as Agfa's own
   classical range steps (APX 25, 100 and 400 measure 7, 9 and 14), 11.7, 9.6 and
-  10.5. Neopan 1600, the push and the two EI 3200 films are below. It is one
+  10.5. Leica Monopan 50, ADOX HR-50 under Leica's name, takes the 8 Rollei
+  measures for RPX 25, its base film. Neopan 1600, the push and the two EI
+  3200 films are below. It is one
   silver layer, so the grain is neutral, and its clumps are smaller and crisper
   than a colour film's dye clouds (*Grain*).
 - **So is the sharpness.** Kodak publishes Tri-X's modulation transfer in D-76:
@@ -1016,6 +1019,11 @@ keeps it between launches. Its General tab:
   (*Performance*).
 - **Save settings beside images.** A `.flx` file beside each picture or clip
   (*A folder of pictures*).
+- **Export folder.** Where Export and Export Selected first offer to save, in
+  Stills and Motion: the same folder as the picture or clip, as before, or a
+  folder of your own, chosen there. The panel still lets you pick another for
+  one export. A folder of your own that is not there, on a drive taken away,
+  gives way to the picture's or clip's until it is back.
 - **Comment in exported files.** What the comment in an exported picture or
   clip says: *Edited with FLX Film Lab.*, the film profile, the paper or print
   film (a slide or an instant print names none), the camera filter, each
@@ -1173,7 +1181,7 @@ correct it the way a lab would, with the enlarger's filters.
 
 **Black and white.** Tri-X, Tri-X Push 2, T-Max 100, T-Max P3200, HP5 Plus,
 Ilford's Delta 100, 400 and 3200, FP4 Plus, Pan F Plus and Ortho Plus, Neopan
-100 Acros II and Neopan 1600, and APX 25, 100 and 400 print on Multigrade, as in
+100 Acros II and Neopan 1600, APX 25, 100 and 400, and Monopan 50 print on Multigrade, as in
 Stills: picking one moves the print onto silver paper, which has no colour to
 balance, and the same camera filters (Wratten 47, 58, 8, 22 and 25) sit under
 Film & Paper. Double-X 5222, Kodak's black-and-white motion picture negative,

@@ -769,6 +769,13 @@ final class ClipModel: ObservableObject {
                            codes.x, codes.y, codes.z, (mean - 64) / 876 * 100, stops)
     }
 
+    /// Where Export's panel opens: the clip's folder, or the person's own
+    /// (`ExportDestination`).
+    var exportFolder: URL? { ExportDestination.start(for: clip?.url.deletingLastPathComponent(), .standard) }
+
+    /// Where Export Selected's opens: the folder on show, or the person's own.
+    var exportSelectedFolder: URL? { ExportDestination.start(for: browser.folder, .standard) }
+
     var suggestedExportName: String {
         let stem = item?.exportStem ?? "FLX Film Lab"
         let film = ["Kodak ", "Fujifilm ", "Ilford "].reduce(filmName) { $0.replacingOccurrences(of: $1, with: "") }

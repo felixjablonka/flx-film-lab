@@ -134,6 +134,7 @@ struct ContentView: View {
         // The save panel's alone: the message is for the panels within it,
         // and Open's is put up outside it.
         .fileDialogMessage(Text("Saved as \(exportFormat.rawValue)\(exportSize.phrase)"))
+        .fileDialogDefaultDirectory(model.exportPanelFolder)
         .fileImporter(isPresented: $model.showsOpenPanel,
                       allowedContentTypes: [.rawImage, .image, UTType(filenameExtension: "dng") ?? .image],
                       allowsMultipleSelection: false) { result in
@@ -290,7 +291,7 @@ enum StillsBar {
     struct ExportItem: View {
         @ObservedObject var model: DocumentModel
         var body: some View {
-            Button { model.showsExportPanel = true } label: { Label("Export", systemImage: "square.and.arrow.up") }
+            Button { model.askToExport() } label: { Label("Export", systemImage: "square.and.arrow.up") }
                 .disabled(!model.hasImage || model.isBusy)
                 .help("Print at full resolution and write to disk, in the format and at the size beside this. Waits until the image on screen has finished loading.")
         }
@@ -525,6 +526,7 @@ enum FolderPanels {
         panel.canCreateDirectories = true
         panel.prompt = "Export Here"
         panel.message = "Choose where the \(count) print\(count == 1 ? "" : "s") go, as \(format.rawValue)\(size.phrase)"
+        panel.directoryURL = model.exportSelectedFolder
         if panel.runModal() == .OK, let url = panel.url {
             model.exportSelected(to: url, format: format, longEdge: size.limit)
         }

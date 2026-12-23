@@ -1051,16 +1051,16 @@ bool MainWindow::confirmDeleteDuplicates(const std::vector<QString> &paths)
 void MainWindow::exportSelectedDialog()
 {
     const bool motion = m_mode == Mode::Motion;
-    const char *key = motion ? "exportClipsFolder" : "exportFolder";
     const ExportFormat format = ExportFormat(m_format->currentData().toInt());
     const ExportSize size = exportSize();
     // in the format and at the size Export writes, which the caption says
     const QString caption = motion ? QStringLiteral("Export the selection to")
                                    : QStringLiteral("Export the selection as %1%2 to").arg(formatName(format), size.phrase());
-    const QString folder = QFileDialog::getExistingDirectory(this, caption, appSettings().value(key).toString());
+    // in the folder on show, or the person's own (ExportDestination)
+    const QString start = exportStartFolder(motion ? m_motion.browser().folder() : m_doc.browser().folder());
+    const QString folder = QFileDialog::getExistingDirectory(this, caption, start);
     if (folder.isEmpty())
         return;
-    appSettings().setValue(key, folder);
     if (motion)
         m_motion.exportSelected(folder);
     else
@@ -1249,7 +1249,8 @@ void MainWindow::exportDialog()
     if (m_mode == Mode::Motion) {
         if (!m_motion.clip() || m_motion.isExporting())
             return;
-        const QString folder = QFileInfo(m_motion.clipPath()).absolutePath();
+        // in the clip's folder, or the person's own (ExportDestination)
+        const QString folder = exportStartFolder(QFileInfo(m_motion.clipPath()).absolutePath());
         QString path = QFileDialog::getSaveFileName(this, QStringLiteral("Export"),
                                                     QDir(folder).filePath(m_motion.suggestedExportName()),
                                                     QStringLiteral("QuickTime movie (*.mov)"));
@@ -1270,7 +1271,8 @@ void MainWindow::exportDialog()
     if (!m_doc.canExport())
         return;
     const ExportFormat format = ExportFormat(m_format->currentData().toInt());
-    const QString folder = appSettings().value("exportFolder", duplicates::folder(m_doc.filePath())).toString();
+    // in the picture's folder, or the person's own (ExportDestination)
+    const QString folder = exportStartFolder(duplicates::folder(m_doc.filePath()));
     const QString suggested = QDir(folder).filePath(exportFilename() + QLatin1Char('.') + formatExtension(format));
     const ExportSize size = exportSize();
     // the size in the caption, as the Mac's panel says it
@@ -1279,7 +1281,6 @@ void MainWindow::exportDialog()
         QStringLiteral("%1 (*.%2)").arg(formatName(format), formatExtension(format)));
     if (path.isEmpty())
         return;
-    appSettings().setValue("exportFolder", QFileInfo(path).absolutePath());
     m_doc.exportTo(path, format, size.limit());
 }
 

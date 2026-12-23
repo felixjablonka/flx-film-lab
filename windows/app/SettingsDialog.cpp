@@ -10,6 +10,9 @@
 
 #include <QCheckBox>
 #include <QComboBox>
+#include <QDir>
+#include <QFileDialog>
+#include <QFileInfo>
 #include <QFrame>
 #include <QGridLayout>
 #include <QHBoxLayout>
@@ -17,10 +20,42 @@
 #include <QLocale>
 #include <QPushButton>
 #include <QRadioButton>
+#include <QResizeEvent>
 #include <QScrollArea>
 #include <QVBoxLayout>
 
+#include <algorithm>
 #include <set>
+
+// A folder on one line, shortened in its middle to fit, as the Mac's shows it;
+// the whole of it in the tooltip. Its width is the row's, never its text's.
+class PathLabel : public QLabel
+{
+public:
+    PathLabel()
+    {
+        setTextFormat(Qt::PlainText);
+        setSizePolicy(QSizePolicy::Ignored, QSizePolicy::Preferred);
+    }
+    void setPath(const QString &path)
+    {
+        m_path = path;
+        setToolTip(path);
+        fit();
+    }
+    QString path() const { return m_path; }
+
+protected:
+    void resizeEvent(QResizeEvent *e) override
+    {
+        QLabel::resizeEvent(e);
+        fit();
+    }
+
+private:
+    void fit() { setText(fontMetrics().elidedText(m_path, Qt::ElideMiddle, std::max(0, contentsRect().width()))); }
+    QString m_path;
+};
 
 namespace {
 
@@ -242,6 +277,44 @@ QWidget *SettingsDialog::buildGeneral()
         "DSC_0871.NEF.flx, which travels with the folder to another drive, another PC or the Mac app. They are "
         "always kept in the app's library too; of the two, the newer counts.")));
     layout->addWidget(library);
+
+    layout->addSpacing(8);
+    layout->addWidget(heading(QStringLiteral("Export Folder")));
+    auto *exports = new Group;
+    exports->addRow(QStringLiteral("Export to"));
+    m_exportPicture = radio(QStringLiteral("The same folder as the picture or clip"));
+    m_exportOwn = radio(QStringLiteral("A folder of your own"));
+    connect(m_exportPicture, &QRadioButton::clicked, this,
+            [this] { chooseExportDestination(ExportDestination::PictureFolder); });
+    connect(m_exportOwn, &QRadioButton::clicked, this, [this] { chooseExportDestination(ExportDestination::OwnFolder); });
+    exports->addUnder(m_exportPicture);
+    exports->addUnder(m_exportOwn);
+    // the folder and Choose..., while a folder of one's own is chosen
+    m_exportFolderRow = new QWidget;
+    auto *folderRow = new QHBoxLayout(m_exportFolderRow);
+    folderRow->setContentsMargins(0, 0, 0, 0);
+    folderRow->setSpacing(12);
+    m_exportFolder = new PathLabel;
+    m_exportFolder->setFont(theme::label());
+    auto *choose = borderedButton(QStringLiteral("Choose…"));
+    connect(choose, &QPushButton::clicked, this, [this] {
+        askForExportFolder();
+        refresh();
+    });
+    folderRow->addWidget(m_exportFolder, 1);
+    folderRow->addWidget(choose);
+    exports->addUnder(m_exportFolderRow);
+    m_exportFolderMissing = explanation(
+        QStringLiteral("The folder is not there now: Export offers the picture's or clip's until it is back."));
+    QPalette orange = m_exportFolderMissing->palette();
+    orange.setColor(QPalette::WindowText, QColor(0xff, 0x9f, 0x0a));
+    m_exportFolderMissing->setPalette(orange);
+    exports->addUnder(m_exportFolderMissing);
+    exports->addUnder(explanation(QStringLiteral(
+        "Where Export and Export Selected first offer to save, in Stills and Motion; the dialog lets you choose "
+        "another folder for one export either way. A folder of your own that is not there, on a drive that is "
+        "unplugged, gives way to the picture's or clip's until it is back.")));
+    layout->addWidget(exports);
 
     layout->addSpacing(8);
     layout->addWidget(heading(QStringLiteral("Comment in Exported Files")));
@@ -483,6 +556,46 @@ void SettingsDialog::chooseSidecars(bool on)
     refresh();
 }
 
+void SettingsDialog::chooseExportDestination(ExportDestination destination)
+{
+    setExportDestination(destination);
+    // a folder of one's own with none set: one now, or back to the picture's
+    if (destination == ExportDestination::OwnFolder && exportOwnFolder().isEmpty() && !askForExportFolder())
+        setExportDestination(ExportDestination::PictureFolder);
+    refresh();
+}
+
+void SettingsDialog::chooseExportFolder(const QString &folder)
+{
+    setExportOwnFolder(QDir::cleanPath(folder));
+    refresh();
+}
+
+bool SettingsDialog::askForExportFolder()
+{
+    const QString folder = QFileDialog::getExistingDirectory(
+        this, QStringLiteral("Choose the folder Export and Export Selected offer first"), exportOwnFolder());
+    if (folder.isEmpty())
+        return false;
+    setExportOwnFolder(QDir::cleanPath(folder));
+    return true;
+}
+
+QString SettingsDialog::exportFolderText() const
+{
+    return m_exportFolder->path();
+}
+
+bool SettingsDialog::exportFolderShown() const
+{
+    return !m_exportFolderRow->isHidden();
+}
+
+bool SettingsDialog::exportFolderMissingShown() const
+{
+    return !m_exportFolderMissing->isHidden();
+}
+
 void SettingsDialog::chooseExportComment(const ExportComment &comment)
 {
     setExportComment(comment);
@@ -603,6 +716,16 @@ void SettingsDialog::refresh()
     m_names->setCurrentIndex(m_names->findData(int(darkroom ? Vocabulary::Darkroom : Vocabulary::Photographic)));
     m_preview->setCurrentIndex(m_preview->findData(m_doc.previewSize()));
     m_sidecars->setChecked(m_doc.library().savesSidecars());
+    const bool ownFolder = exportDestination() == ExportDestination::OwnFolder;
+    m_exportPicture->setChecked(!ownFolder);
+    m_exportOwn->setChecked(ownFolder);
+    const QString folder = exportOwnFolder();
+    m_exportFolder->setPath(folder.isEmpty() ? QStringLiteral("No folder chosen") : QDir::toNativeSeparators(folder));
+    QPalette shade = m_exportFolder->palette();
+    shade.setColor(QPalette::WindowText, folder.isEmpty() ? theme::secondary() : palette().color(QPalette::WindowText));
+    m_exportFolder->setPalette(shade);
+    m_exportFolderRow->setVisible(ownFolder);
+    m_exportFolderMissing->setVisible(ownFolder && !folder.isEmpty() && !QFileInfo(folder).isDir());
     const ExportComment comment = exportComment();
     m_commentEditedWith->setChecked(comment.editedWith);
     m_commentFilm->setChecked(comment.film);

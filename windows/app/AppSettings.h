@@ -65,6 +65,22 @@ struct ExportSize {
 ExportSize exportSize();
 void setExportSize(const ExportSize &size);
 
+// Where Export and Export Selected first offer to save, in Stills and Motion
+// (Settings, General; the Mac's ExportDestination), under the Mac's names and
+// values: the folder of the picture or clip, or a folder of the person's own.
+// Either way the dialog lets them choose another for one export.
+enum class ExportDestination { PictureFolder, OwnFolder };
+ExportDestination exportDestination();
+void setExportDestination(ExportDestination destination);
+// The folder of one's own as set, there or not; empty where none is.
+QString exportOwnFolder();
+void setExportOwnFolder(const QString &folder);
+// The folder a dialog opens at for a picture or clip in itemFolder: the folder
+// of one's own when it is chosen and there, else itemFolder. Read as the
+// dialog is asked for, never while drawing: a network drive can be slow to
+// answer.
+QString exportStartFolder(const QString &itemFolder);
+
 // What an exported picture's or clip's comment names (Settings, General; the
 // Mac's ExportComment), under the Mac's names: all three unless set.
 ExportComment exportComment();

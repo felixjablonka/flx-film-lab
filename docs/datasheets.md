@@ -74,6 +74,9 @@ scripts look for these names.
 | HARMAN technology (Ilford) | ILFORD FP4 PLUS | technical information, Nov 2018 | `FP4-Plus_201811.pdf` | `build_bw_profiles.py` |
 | HARMAN technology (Ilford) | ILFORD PAN F PLUS | technical information, Dec 2018 | `Pan-F-Plus_201812.pdf` | `build_bw_profiles.py` |
 | HARMAN technology (Ilford) | ILFORD ORTHO PLUS | technical information, Oct 2019 | `Ortho-Plus_201910.pdf` | `build_bw_profiles.py` |
+| Leica Camera AG | LEICA MONOPAN 50 | technical data, June 2025 | `Leica-Monopan50_Technical-Data_en_2025-06.pdf` | `leica_adox_sheets.py`, `build_bw_profiles.py` |
+| ADOX Fotowerke | ADOX HR-50 High Resolution Film, Monopan 50's emulsion | technical description, 20 Nov 2018 (English; German, the same plots) | `ADOX-HR-50_ASC5011_Datenblatt_e_2018-11.pdf`, `ADOX-HR-50_ASC5011_Datenblatt_d_2018-11.pdf` | `leica_adox_sheets.py`: the characteristic curve |
+| Hans O. Mahn (MACO, Rollei) | Rollei RPX 25, HR-50's base film | technical data sheet, April 2015 (German), and R210401 (English, 2021) | `Rollei_RPX_25_dt_2015-04.pdf`, `Rollei-RPX25_Data-Sheet_EN_R210401.pdf` | `bake_packs.py`: its RMS granularity |
 | HARMAN technology (Ilford) | ILFORD MULTIGRADE RC Deluxe | technical information, 2020 | `Ilford Multigrade RC Deluxe.pdf` | `build_bw_profiles.py` |
 | HARMAN technology (Ilford) | ILFORD MULTIGRADE FB CLASSIC | technical information, Oct 2013 | `MULTIGRADE FB CLASSIC technical data sheet.pdf` | `build_bw_profiles.py` |
 | Fujifilm (Tokyo) | FUJICOLOR CRYSTAL ARCHIVE DIGITAL PAPER TYPE DPII | AF3-212E (2005) | `Fujicolor_Crystal_Archive_Digital_Paper_Type_DPII_AF3-212E_2005.pdf` | `fuji_paper_sheets.py`, `build_paper_profiles.py` |
