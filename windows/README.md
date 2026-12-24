@@ -157,6 +157,11 @@ Followed to the Mac's 2.5.0: Leica Monopan 50, which comes with the packs, and
 Settings' Export Folder (`exportStartFolder` in `app/AppSettings`), as the
 Mac's and under its keys.
 
+The Mac's 2.5.1 fixes two faults the port never had: Apple's colour noise
+reduction smearing colour at a high ISO, where the port has a noise reduction
+of its own (below), and a hang opening a folder sorted by date shot. Only the
+version follows, and flxdecode, which takes RawLoader's new amounts.
+
 Past 12 MP the intermediates are half precision, as the Mac's. The shaped
 print (`apply_geometry`), dodge & burn (MaskRasterizer) and Glow's effects
 (Core Image kernels on the Mac) are ported with the app (below), and the RAW
@@ -757,9 +762,10 @@ for want of samples at hand.
 ### Detail
 
 The port follows the Mac app's principle, not Apple's filters.
-RawLoader leaves Apple's sharpening, colour noise reduction and moiré
-reduction at their defaults and switches luminance noise reduction off, as
-the film's grain is the texture. So the port, by default:
+RawLoader leaves Apple's sharpening and moiré reduction at their defaults,
+takes Apple's colour noise reduction down to what each picture needs (from
+ISO 800, since 2.5.1) and switches luminance noise reduction off, as the
+film's grain is the texture. So the port, by default:
 
 - **suppresses false colour**: R - G and B - G each through a 3x3 median,
   once (Freeman's method);

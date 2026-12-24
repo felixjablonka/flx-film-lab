@@ -2,6 +2,7 @@ import Foundation
 import CoreImage
 import CoreGraphics
 import UniformTypeIdentifiers
+import os
 
 /// RAW decode via Core Image.
 ///
@@ -165,6 +166,11 @@ enum RawLoader {
         let isRaw = isRawFile(url)
 
         if isRaw, let filter = CIRAWFilter(imageURL: url) {
+            // The sidebar's and the grid's prints keep Apple's amount: at their
+            // size neither the noise nor the smear it leaves shows.
+            if !options.nearSize {
+                filter.colorNoiseReductionAmount = colourNoiseReduction(of: filter, url: url, context: context)
+            }
             configure(filter, options: options)
             var size: CGSize?
             if options.nearSize, let maxDimension = options.maxDimension, maxDimension > 0,
@@ -237,6 +243,146 @@ enum RawLoader {
                        focalLength: (exif?[kCGImagePropertyExifFocalLength] as? NSNumber)?.doubleValue,
                        exposureTime: (exif?[kCGImagePropertyExifExposureTime] as? NSNumber)?.doubleValue,
                        iso: ((exif?[kCGImagePropertyExifISOSpeedRatings] as? [NSNumber])?.first)?.doubleValue)
+    }
+
+    // MARK: - Colour noise reduction
+
+    /// The ISO from which a picture's colour noise is measured. Below it
+    /// Apple's amount stays: on 64 files of 19 cameras under ISO 800 it moved
+    /// no colour that was there.
+    static let measuredFromISO = 800.0
+    /// The amounts tried, below Apple's own.
+    static let noiseReductionAmounts: [Float] = [0.05, 0.1, 0.2, 0.3]
+    /// The share of what Apple's amount takes away that is enough.
+    static let enoughNoiseReduction = 0.9
+
+    /// How much of Apple's colour noise reduction this picture needs.
+    ///
+    /// Core Image sets 0.5 for every camera and ISO, but the scale is not the
+    /// same for all: on a Lumix S9 at ISO 4000 0.05 takes the colour noise away
+    /// and the rest only smears colour, over tens of pixels, between things
+    /// about as light as each other: a grey wall into the edge of a head in
+    /// front of it, skin into an iris, at ISO 6400 a lit window into its wall.
+    /// A Z 7 smears from ISO 1400; a Leica M (Typ 240) or a D700 at ISO 800
+    /// gets nothing from 0.1 and needs 0.2 or 0.3, a D700 at 1600 all of it. No
+    /// one number does for all, so the noise is measured in the picture, and
+    /// it gets the least amount that takes away nine tenths of what Apple's
+    /// does, never more than Apple's. About 0.1 s, once a file: the preview, a
+    /// new white balance and the export share it.
+    static func colourNoiseReduction(of filter: CIRAWFilter, url: URL, context: CIContext) -> Float {
+        let apples = filter.colorNoiseReductionAmount
+        let exif = filter.properties[kCGImagePropertyExifDictionary] as? [CFString: Any]
+        guard let iso = (exif?[kCGImagePropertyExifISOSpeedRatings] as? [NSNumber])?.first?.doubleValue,
+              iso >= measuredFromISO else { return apples }
+        let values = try? url.resourceValues(forKeys: [.contentModificationDateKey, .fileSizeKey])
+        let file = "\(url.path)|\(values?.contentModificationDate?.timeIntervalSince1970 ?? 0)|\(values?.fileSize ?? 0)"
+        if let known = measuredAmounts.withLock({ $0[file] }) { return known }
+
+        // Measured as shot, so that it is the same whatever white balance the
+        // decode asks for, and without the steps that change no colour.
+        let sharpness = filter.sharpnessAmount
+        configure(filter, options: Options(whiteBalance: .asShot))
+        filter.sharpnessAmount = 0
+        filter.isLensCorrectionEnabled = false
+        let amounts = noiseReductionAmounts.filter { $0 < apples }
+        var decodes: [CIImage] = []
+        for amount in [0] + amounts + [apples] {
+            filter.colorNoiseReductionAmount = amount
+            if let decode = filter.outputImage { decodes.append(decode) }
+        }
+        filter.sharpnessAmount = sharpness
+        filter.colorNoiseReductionAmount = apples
+
+        guard decodes.count == amounts.count + 2, let noise = colourNoise(in: decodes, context: context) else { return apples }
+        let amount = leastNoiseReduction(amounts: amounts + [apples], noise: Array(noise.dropFirst()), without: noise[0])
+        measuredAmounts.withLock { $0[file] = amount }
+        return amount
+    }
+
+    /// The amounts measured, by file: pictures are decoded on threads of their
+    /// own (the editor's, a decode ahead's, an export's).
+    private static let measuredAmounts = OSAllocatedUnfairLock(initialState: [String: Float]())
+
+    /// The least of `amounts`, rising, that takes away `enoughNoiseReduction`
+    /// of what the last takes away: `noise` is what each leaves of `without`.
+    static func leastNoiseReduction(amounts: [Float], noise: [Double], without: Double) -> Float {
+        let enough = without - enoughNoiseReduction * max(without - noise[noise.count - 1], 0)
+        for i in 0..<(amounts.count - 1) where noise[i] <= enough { return amounts[i] }
+        return amounts[amounts.count - 1]
+    }
+
+    /// The colour noise in each of `decodes`, one picture decoded several ways:
+    /// how far red and blue stray from green about their mean in blocks of
+    /// 8 x 8 pixels, over the light there, in the median of the blocks but the
+    /// darkest three tenths. Read from nine patches of 128 x 128 pixels spread
+    /// over the frame, all of them in one render, in which Core Image shares
+    /// the work the decodes have in common: half the time of one after another.
+    static func colourNoise(in decodes: [CIImage], context: CIContext) -> [Double]? {
+        let patch = 128, across = 3, block = 8
+        let side = patch * across, height = side * decodes.count
+        var patches = CIImage.empty()
+        for (k, decode) in decodes.enumerated() {
+            let frame = decode.extent
+            guard !frame.isInfinite, frame.width >= CGFloat(side), frame.height >= CGFloat(side) else { return nil }
+            for row in 0..<across {
+                for column in 0..<across {
+                    let x = (frame.minX + frame.width * (CGFloat(column) + 0.5) / CGFloat(across) - CGFloat(patch) / 2).rounded()
+                    let y = (frame.minY + frame.height * (CGFloat(row) + 0.5) / CGFloat(across) - CGFloat(patch) / 2).rounded()
+                    let move = CGAffineTransform(translationX: CGFloat(column * patch) - x,
+                                                 y: CGFloat(row * patch + k * side) - y)
+                    patches = decode
+                        .cropped(to: CGRect(x: x, y: y, width: CGFloat(patch), height: CGFloat(patch)))
+                        .transformed(by: move)
+                        .composited(over: patches)
+                }
+            }
+        }
+        var pixels = [Float](repeating: 0, count: side * height * 4)
+        pixels.withUnsafeMutableBytes { raw in
+            context.render(patches, toBitmap: raw.baseAddress!, rowBytes: side * 16,
+                           bounds: CGRect(x: 0, y: 0, width: side, height: height), format: .RGBAf,
+                           colorSpace: workingColorSpace)
+        }
+        // The bitmap's first row is the top, Core Image's y runs up: the last
+        // decode comes first.
+        var noise: [Double] = []
+        for k in 0..<decodes.count {
+            noise.append(colourNoise(pixels, width: side, rows: ((decodes.count - 1 - k) * side)..<((decodes.count - k) * side),
+                                     block: block))
+        }
+        return noise
+    }
+
+    private static func colourNoise(_ pixels: [Float], width: Int, rows: Range<Int>, block: Int) -> Double {
+        var light: [Double] = [], stray: [Double] = []
+        for top in stride(from: rows.lowerBound, to: rows.upperBound, by: block) {
+            for left in stride(from: 0, to: width, by: block) {
+                var sum = 0.0, red = 0.0, red2 = 0.0, blue = 0.0, blue2 = 0.0
+                for y in top..<(top + block) {
+                    for x in left..<(left + block) {
+                        let i = (y * width + x) * 4
+                        let r = Double(pixels[i]), g = Double(pixels[i + 1]), b = Double(pixels[i + 2])
+                        sum += r + g + b
+                        red += r - g
+                        red2 += (r - g) * (r - g)
+                        blue += b - g
+                        blue2 += (b - g) * (b - g)
+                    }
+                }
+                let n = Double(block * block)
+                let level = sum / (3 * n)
+                let redVariance = max(red2 / n - (red / n) * (red / n), 0)
+                let blueVariance = max(blue2 / n - (blue / n) * (blue / n), 0)
+                light.append(level)
+                stray.append((redVariance.squareRoot() + blueVariance.squareRoot()) / 2 / (max(level, 0) + 0.002))
+            }
+        }
+        // the darkest three tenths left out, by the order of their light
+        let order = light.indices.sorted { light[$0] < light[$1] }
+        var lit: [Double] = []
+        for i in order.dropFirst(light.count * 3 / 10) { lit.append(stray[i]) }
+        lit.sort()
+        return lit[lit.count / 2]
     }
 
     // MARK: - The original
@@ -356,8 +502,9 @@ enum RawLoader {
         filter.shadowBias = 0
         // No luminance noise reduction: the film's own grain is the texture,
         // and Apple's smoothing (0.36-0.40 on a Z f) would sit under it.
-        // Colour noise reduction and sharpening stay at Apple's defaults for
-        // the camera: the first costs no detail, the second adds a third.
+        // Sharpening stays at Apple's default for the camera, which adds a third
+        // to the detail. Colour noise reduction is set apart from the rest, by
+        // what the picture needs (`colourNoiseReduction`).
         filter.luminanceNoiseReductionAmount = 0
         filter.isGamutMappingEnabled = false
         filter.isLensCorrectionEnabled = true

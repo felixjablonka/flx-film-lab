@@ -1974,6 +1974,77 @@ do {
     check(threw && stoppedAt == 3, "and stops at the band it is told to")
 }
 
+print("a picture gets the least colour noise reduction that does what Apple's does")
+do {
+    // As measured: a Lumix S9 at ISO 4000, a Leica M at 800, a D700 at 1600,
+    // and a picture Apple's amount takes nothing from.
+    let amounts: [Float] = [0.05, 0.1, 0.2, 0.3, 0.5]
+    let s9 = RawLoader.leastNoiseReduction(amounts: amounts, noise: [0.011, 0.010, 0.010, 0.010, 0.010], without: 0.080)
+    let leica = RawLoader.leastNoiseReduction(amounts: amounts, noise: [0.047, 0.047, 0.018, 0.0054, 0.005], without: 0.047)
+    let d700 = RawLoader.leastNoiseReduction(amounts: amounts, noise: [0.229, 0.229, 0.107, 0.093, 0.026], without: 0.229)
+    let clean = RawLoader.leastNoiseReduction(amounts: amounts, noise: [0.02, 0.02, 0.02, 0.02, 0.02], without: 0.02)
+    check(s9 == 0.05 && leica == 0.3 && d700 == 0.5 && clean == 0.05,
+          "0.05 where that is all it takes, 0.3 or Apple's 0.5 where less leaves the noise (\(s9), \(leica), \(d700), \(clean))")
+
+    // The measure: noise of a known size in red and blue, the same in every
+    // block whatever its light, and read from the right decode of several.
+    func flat(_ spread: Float) -> CIImage {
+        let w = 480, h = 420
+        var px = [Float](repeating: 1, count: w * h * 4)
+        for y in 0..<h {
+            for x in 0..<w {
+                let level: Float = x < w / 2 ? 0.1 : 0.4
+                let sign: Float = (x + y) % 2 == 0 ? 1 : -1
+                let i = (y * w + x) * 4
+                px[i] = level * (1 + sign * spread)
+                px[i + 1] = level
+                px[i + 2] = level * (1 - sign * spread)
+            }
+        }
+        let data = px.withUnsafeBufferPointer { Data(buffer: $0) }
+        return CIImage(bitmapData: data, bytesPerRow: w * 16, size: CGSize(width: w, height: h), format: .RGBAf,
+                       colorSpace: RawLoader.workingColorSpace)
+    }
+    let context = CIContext(options: RawLoader.contextOptions)
+    let measured = RawLoader.colourNoise(in: [flat(0.2), flat(0.05), flat(0)], context: context) ?? []
+    check(measured.count == 3 && abs(measured[0] - 0.2) < 0.005 && abs(measured[1] - 0.05) < 0.002 && measured[2] < 1e-4,
+          "the colour noise measured is the noise put in, decode by decode: \(measured.map { String(format: "%.4f", $0) })")
+    let small = CIImage(color: .gray).cropped(to: CGRect(x: 0, y: 0, width: 300, height: 300))
+    check(RawLoader.colourNoise(in: [small], context: context) == nil, "a picture too small to measure is left alone")
+
+    // On the sample raws, one per camera from ISO 800 and one below it: never
+    // more than Apple's amount, nothing changed below ISO 800, and the filter
+    // handed back as it came. (Not in the repository: skipped without them.)
+    let folder = URL(fileURLWithPath: "Test Files/Test RAW files")
+    var chosen: [String: URL] = [:]
+    for url in ((try? FileManager.default.contentsOfDirectory(at: folder, includingPropertiesForKeys: nil)) ?? [])
+        .filter({ RawLoader.isRawFile($0) }).sorted(by: { $0.lastPathComponent < $1.lastPathComponent }) {
+        let properties = RawLoader.metadata(of: url)
+        let tiff = properties?[kCGImagePropertyTIFFDictionary] as? [CFString: Any]
+        let exif = properties?[kCGImagePropertyExifDictionary] as? [CFString: Any]
+        guard let iso = (exif?[kCGImagePropertyExifISOSpeedRatings] as? [NSNumber])?.first?.doubleValue else { continue }
+        let model = (tiff?[kCGImagePropertyTIFFModel] as? String)?.trimmingCharacters(in: .whitespaces) ?? "?"
+        let key = model + (iso >= RawLoader.measuredFromISO ? " from ISO 800" : " below")
+        if chosen[key] == nil { chosen[key] = url }
+    }
+    if chosen.isEmpty { print("   skip no sample raws present") }
+    var told: [String] = [], wrong: [String] = []
+    for (key, url) in chosen.sorted(by: { $0.key < $1.key }) {
+        guard let filter = CIRAWFilter(imageURL: url) else { continue }
+        let apples = filter.colorNoiseReductionAmount, sharpness = filter.sharpnessAmount
+        let amount = RawLoader.colourNoiseReduction(of: filter, url: url, context: context)
+        if key.hasSuffix("from ISO 800") { told.append("\(key.replacingOccurrences(of: " from ISO 800", with: "")) \(amount)") }
+        if amount > apples || (key.hasSuffix("below") && amount != apples)
+            || filter.colorNoiseReductionAmount != apples || filter.sharpnessAmount != sharpness {
+            wrong.append("\(key) \(url.lastPathComponent): \(amount) of \(apples)")
+        }
+    }
+    if !chosen.isEmpty {
+        check(wrong.isEmpty, wrong.isEmpty ? "never more than Apple's, and Apple's own below ISO 800: \(told.joined(separator: ", "))"
+              : "wrong amounts: \(wrong.joined(separator: "; "))")
+    }
+}
+
 print("a decode ahead waits for a slider to pause, and stops when no longer wanted")
 do {
     let gate = AheadGate()

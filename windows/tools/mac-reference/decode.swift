@@ -1,7 +1,7 @@
 // flxdecode — Apple's RAW decoder as the Mac app's RawLoader sets it up
 // (CIRAWFilter, rendered into linear Rec.2020, downscaled with Core Image's
 // Lanczos), writing the decoded picture as a dump for the port's own decoder
-// to be compared with. Each of the steps RawLoader leaves at Apple's defaults
+// to be compared with. Each of the steps of Apple's that RawLoader keeps
 // can be switched off, to compare the port with Apple's core decode first and
 // add them one by one.
 //
@@ -12,11 +12,14 @@
 // Image's own scale.
 //
 // With none of the --no- flags it decodes as RawLoader.load does, bit for
-// bit (its configure() is private, so it is repeated here); out.json beside
-// the dump holds what CIRAWFilter says about the file.
+// bit: configure()'s settings are repeated here, and the colour noise
+// reduction, which RawLoader measures in each picture from ISO 800, is
+// RawLoader's own. out.json beside the dump holds what CIRAWFilter says about
+// the file, and the colour noise reduction it was decoded with.
 
 import CoreImage
 import Foundation
+@testable import FLXCore
 
 func fail(_ message: String) -> Never {
     FileHandle.standardError.write(Data((message + "\n").utf8))
@@ -69,6 +72,10 @@ let defaults: [String: Any] = [
 let asShot: [String: Any] = ["temperature": filter.neutralTemperature, "tint": filter.neutralTint,
                              "x": filter.neutralChromaticity.x, "y": filter.neutralChromaticity.y]
 
+// RawLoader.load: the least of Apple's colour noise reduction that does what
+// Apple's own amount does, or Apple's below ISO 800.
+filter.colorNoiseReductionAmount = RawLoader.colourNoiseReduction(of: filter, url: input, context: context)
+
 // RawLoader.configure, for .filmReference.
 filter.boostAmount = 0
 filter.boostShadowAmount = 0
@@ -95,7 +102,7 @@ if args.contains("--as-shot") {
     filter.neutralTint = 0
 }
 
-// The steps RawLoader leaves at Apple's defaults.
+// The steps of Apple's that RawLoader keeps.
 if args.contains("--no-sharpening") { filter.sharpnessAmount = 0 }
 if args.contains("--no-colour-nr") { filter.colorNoiseReductionAmount = 0 }
 if args.contains("--no-lens-correction") { filter.isLensCorrectionEnabled = false }
@@ -134,6 +141,7 @@ do {
         "baselineExposure": filter.baselineExposure, "orientation": filter.orientation.rawValue,
         "asShot": asShot,
         "reference": reference, "defaults": defaults,
+        "colorNoiseReductionAmount": filter.colorNoiseReductionAmount,
         "neutral": ["temperature": filter.neutralTemperature, "tint": filter.neutralTint],
         "switchedOff": args.filter { $0.hasPrefix("--no-") },
     ]

@@ -28,10 +28,16 @@ final class FolderBrowser: ObservableObject {
         self.kind = kind
         thumbnails = ThumbnailStore(kind: kind)
         // The order is one setting for Stills and Motion, set from either
-        // sidebar or the View menu: each follows it wherever it is set.
+        // sidebar or the View menu: each follows it wherever it is set. With no
+        // queue, and followed a moment later: given the main queue, whoever
+        // changes a default waits there until this has run. Apple's RAW library
+        // registers defaults of its own as it reads a process's first RAW, on
+        // the thread that reads it, and where that was one of `shotDates`', the
+        // main thread was waiting for it: a folder opened first, sorted by date
+        // shot, hung the app (2.2.0 to 2.5.0).
         defaultsObserver = NotificationCenter.default.addObserver(
-            forName: UserDefaults.didChangeNotification, object: nil, queue: .main) { [weak self] _ in
-            MainActor.assumeIsolated { self?.followStoredOrder() }
+            forName: UserDefaults.didChangeNotification, object: nil, queue: nil) { [weak self] _ in
+            Task { @MainActor [weak self] in self?.followStoredOrder() }
         }
     }
 

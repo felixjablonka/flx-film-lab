@@ -999,6 +999,8 @@ func folderOrder() async throws {
     check(again.items.map(\.name) == ["E.jpg", "C.jpg", "B.jpg", "A.jpg", "D.jpg"], "and a folder opened later opens in it")
     browser.setOrder(.name)
     check(browser.items.map(\.name) == byName, "back to file names")
+    check(defaultsSetWhileMainWaits(),
+          "a default set on another thread while the main one waits for it (Apple's RAW library, reading the first RAW) does not hang")
 
     var utc = Calendar(identifier: .gregorian)
     utc.timeZone = .gmt
@@ -1007,6 +1009,19 @@ func folderOrder() async throws {
     check(read.map { abs($0.timeIntervalSince(expected) - 0.28) < 1e-6 } == true
           && FolderBrowser.exifDate("0000:00:00 00:00:00", subseconds: nil, offset: nil) == nil,
           "EXIF's date, hundredths and offset read as one time; a blank date as none")
+}
+
+/// Whether defaults registered on another thread are, while the main thread
+/// waits for that thread, as `FolderBrowser.shotDates` has it wait. The
+/// sidebars above are listening for changed defaults.
+@MainActor
+func defaultsSetWhileMainWaits() -> Bool {
+    let done = DispatchSemaphore(value: 0)
+    DispatchQueue.global().async {
+        UserDefaults.standard.register(defaults: ["flxApptestRegistered": true])
+        done.signal()
+    }
+    return done.wait(timeout: .now() + 5) == .success
 }
 
 @MainActor

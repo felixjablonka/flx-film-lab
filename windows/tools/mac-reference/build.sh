@@ -29,11 +29,6 @@ if [[ ! -x "$out/flxref" || -n "$(find "${sources[@]}" tools/mac-reference/main.
   swiftc -O -target "arm64-apple-macosx${target:-26.0}" -module-name FLXRef \
     -o "$out/flxref" "${sources[@]}" tools/mac-reference/main.swift
 fi
-# flxdecode needs none of the engine: RawLoader's settings are repeated in it.
-if [[ ! -x "$out/flxdecode" || tools/mac-reference/decode.swift -nt "$out/flxdecode" ]]; then
-  echo "==> building flxdecode"
-  swiftc -O -target "arm64-apple-macosx${target:-26.0}" -o "$out/flxdecode" tools/mac-reference/decode.swift
-fi
 if [[ ! -x "$out/flxmeasure" || tools/calibrate/measure.swift -nt "$out/flxmeasure" ]]; then
   echo "==> building flxmeasure"
   swiftc -O -target "arm64-apple-macosx${target:-26.0}" -o "$out/flxmeasure" tools/calibrate/measure.swift
@@ -60,6 +55,13 @@ if [[ ! -x "$out/flxlut" || -n "$(find "${core_sources[@]}" "$mac/tools/lut/main
     -emit-library -static -o "$out/core/libFLXCore.a" "${core_sources[@]}"
   swiftc -O -target "arm64-apple-macosx${target:-26.0}" -I "$out/core" \
     -Xlinker -force_load -Xlinker "$out/core/libFLXCore.a" -o "$out/flxlut" "$mac/tools/lut/main.swift"
+fi
+# flxdecode: Apple's decoder as RawLoader sets it up, against FLXCore for the
+# colour noise reduction RawLoader measures in each picture
+if [[ ! -x "$out/flxdecode" || tools/mac-reference/decode.swift -nt "$out/flxdecode" || "$out/core/libFLXCore.a" -nt "$out/flxdecode" ]]; then
+  echo "==> building flxdecode"
+  swiftc -O -target "arm64-apple-macosx${target:-26.0}" -I "$out/core" \
+    -Xlinker -force_load -Xlinker "$out/core/libFLXCore.a" -o "$out/flxdecode" tools/mac-reference/decode.swift
 fi
 # flxmotion: the Mac's Motion pipeline on one frame, against FLXCore too
 if [[ ! -x "$out/flxmotion" || tools/mac-reference/motionframe.swift -nt "$out/flxmotion" || "$out/core/libFLXCore.a" -nt "$out/flxmotion" ]]; then

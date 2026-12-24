@@ -1,5 +1,23 @@
 # Changelog
 
+## 2.5.1 (2026-12-24)
+
+Version 2.5.1 fixes two faults of the Mac app: a hang as it opened a folder,
+and colour smeared in some pictures taken at a high ISO. The Windows app has
+neither, and is 2.5.0 under a new number.
+
+### Fixed
+- **The Mac app could hang as it opened a folder sorted by date shot,** since
+  2.2.0, and mostly did where that folder was the first thing opened.
+- **Colour smeared across edges in some high-ISO pictures on the Mac,** where two
+  things are about as light as each other: a wall into the edge of a head in
+  front of it, skin into an iris. Apple's RAW decoder reduces colour noise as
+  much for every camera, more than some need: a Lumix S9 or a Nikon Z 7 showed
+  it, others little or not at all. From ISO 800 each picture now gets the least
+  that takes its colour noise away, never more than before, and pictures below
+  ISO 800 stay as they were. Pictures already exported keep the smear until
+  exported again; the sidebar's and the grid's prints are made again once.
+
 ## 2.5.0 (2026-12-23)
 
 Version 2.5 adds Leica Monopan 50, and a setting for the folder exports start
