@@ -20,7 +20,7 @@ light table, or, for a Polaroid, seen as the print it develops into.
   conversion filters for colour.
 - **After it:** a print on paper, or on a motion picture film's own print film,
   with paper grades and split grade, tone and colour controls, dodge and burn,
-  and a crop.
+  a crop and a border.
 - **Across a shoot:** a folder sidebar to cull, edit and batch-export pictures
   and clips, each keeping its settings between launches.
 - **Beyond stills:** the same looks grade log video, and bake into LUTs for a
@@ -380,8 +380,9 @@ the pictures either side are decoded ahead, so the next is on screen at once.
   rejected. A rejected duplicate is deleted alone, its file staying, and a
   rejected file stays while a duplicate of it is not rejected. Other files of
   the same name, such as the JPEG of a RAW + JPEG pair, are left alone. What
-  cannot be moved, as on a drive with no Trash, stays and is named. Clips have
-  it too.
+  cannot be moved, as on a drive with no Trash, stays and is named. On Windows
+  they go to the Recycle Bin, and a file it would not hold, on a network share
+  or larger than the bin, stays in the same way. Clips have it too.
 - **Several at once.** ⌘-click and ⇧-click select several, ⌘A all of them.
   **Paste Settings to Selected** puts the copied settings on each, as Paste
   Settings puts them on one: each keeps its own masks, gradients and crop,
@@ -427,9 +428,9 @@ and the settings it has of its own are kept between launches (*A folder of
 pictures*). An image opened for the first time keeps the *look* — film, paper,
 print or transparency, the film character and the output settings — while
 everything dialled for one frame starts fresh: exposure, white balance, tone,
-colour, gradients, dodge-and-burn masks and the crop. So do the autos, whatever
-the last image had: Auto Exposure on, Auto Brightness and Auto Contrast off. A
-section's Reset puts them back the same way.
+colour, gradients, dodge-and-burn masks, the crop and the border. So do the
+autos, whatever the last image had: Auto Exposure on, Auto Brightness and Auto
+Contrast off. A section's Reset puts them back the same way.
 
 **Undo** and **Redo**, in the Edit menu or ⌘Z and ⇧⌘Z, take back the last
 change and do it again. A step is one gesture: a slider from press to release,
