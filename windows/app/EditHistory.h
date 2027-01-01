@@ -21,7 +21,9 @@
 // While the mouse button is down, every change joins the step that is open,
 // so a drag is one step; a change made without it joins only those made by the
 // same action. A quick repeat of the same change joins a step made with the
-// button down: the second click of the double-click that resets a slider.
+// button down: the second click of the double-click that resets a slider. Two
+// masks added or deleted stay two steps, and so do a polygon's points added,
+// moved or deleted.
 // Each step holds the edits as they were before it and after it, so undoing
 // one puts back exactly what it started from.
 template<typename State>
@@ -98,6 +100,13 @@ public:
         QTimer::singleShot(0, m_context, [this, generation] { poll(generation, false); });
     }
 
+    // Whether a step of that name added, deleted or moved something (EditNames):
+    // done again it is another one, never the second click of a reset.
+    static bool standsAlone(const std::string &name)
+    {
+        return name.starts_with("Add ") || name.starts_with("Delete ") || name.starts_with("Move ");
+    }
+
     // Close the open step, keeping it if it changed anything.
     void finish()
     {
@@ -111,7 +120,7 @@ public:
             return;
         const std::string name = open.name ? *open.name : m_describe(open.before, after);
         bool joined = false;
-        if (!open.name && !m_stacks.undo.empty() && m_joinable && m_joinable->first == m_stacks.undo.back().id
+        if (!open.name && !standsAlone(name) && !m_stacks.undo.empty() && m_joinable && m_joinable->first == m_stacks.undo.back().id
             && open.at < m_joinable->second && m_stacks.undo.back().name == name
             && m_stacks.undo.back().after == open.before) {
             // a quick repeat of the same change belongs to the step before it,

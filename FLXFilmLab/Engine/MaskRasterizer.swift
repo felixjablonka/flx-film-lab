@@ -111,7 +111,7 @@ enum MaskRasterizer {
         switch mask.shape {
         case .polygon:
             guard points.count >= 3 else { return }
-            fillPolygon(&alpha, outline: smoothClosedPolyline(points), width: w, height: h)
+            fillPolygon(&alpha, outline: polygonOutline(points), width: w, height: h)
         case .oval:
             guard points.count >= 3 else { return }
             fillPolygon(&alpha, outline: ovalOutline(points), width: w, height: h)
@@ -121,9 +121,14 @@ enum MaskRasterizer {
         }
     }
 
-    /// Catmull-Rom through the control points. The outline bows out past its own
-    /// vertices by design — a cut card has no sharp corners either.
-    private static func smoothClosedPolyline(_ points: [CGPoint], samplesPerSegment: Int = 12) -> [CGPoint] {
+    /// The steps a polygon's edge takes from one of its points to the next.
+    static let samplesPerSegment = 12
+
+    /// The edge of a polygon mask: Catmull-Rom through its points, bowing out
+    /// past them by design — a cut card has no sharp corners either. The
+    /// canvas draws this same edge. Moving, stretching or turning the points
+    /// does the same to the edge, so it can be taken in any coordinates.
+    static func polygonOutline(_ points: [CGPoint]) -> [CGPoint] {
         let n = points.count
         guard n >= 3 else { return points }
         var out: [CGPoint] = []
@@ -146,6 +151,48 @@ enum MaskRasterizer {
             }
         }
         return out
+    }
+
+    /// Halfway along that edge from each point to the next: where the canvas
+    /// offers another point. One added there changes the edge less than one on
+    /// the straight line between the two.
+    static func polygonMiddles(_ points: [CGPoint]) -> [CGPoint] {
+        guard points.count >= 3 else { return [] }
+        let outline = polygonOutline(points)
+        return points.indices.map { outline[$0 * samplesPerSegment + samplesPerSegment / 2] }
+    }
+
+    /// A polygon's middle, always inside it: where the canvas takes hold of the
+    /// whole. The centre of its area, or, where the shape bends round that, the
+    /// middle of the widest stretch inside it at that height.
+    static func polygonCentre(_ points: [CGPoint]) -> CGPoint {
+        let edge = polygonOutline(points)
+        guard let first = edge.first else { return CGPoint(x: 0.5, y: 0.5) }
+        let sides = Array(zip(edge, edge.dropFirst() + [first]))
+        // Measured from its first point, so that it moves exactly with them.
+        var area = 0.0, sum = CGPoint.zero
+        for (a, b) in sides {
+            let p = CGPoint(x: a.x - first.x, y: a.y - first.y), q = CGPoint(x: b.x - first.x, y: b.y - first.y)
+            let cross = p.x * q.y - q.x * p.y
+            area += cross
+            sum.x += (p.x + q.x) * cross
+            sum.y += (p.y + q.y) * cross
+        }
+        let ys = edge.map(\.y), low = ys.min()!, high = ys.max()!
+        // Crossed over itself, its halves can cancel out: no centre of area.
+        let hasArea = abs(area) > 1e-9
+        let centre = hasArea ? CGPoint(x: first.x + sum.x / (3 * area), y: first.y + sum.y / (3 * area)) : nil
+        let y = centre.map { $0.y > low && $0.y < high ? $0.y : (low + high) / 2 } ?? (low + high) / 2
+        let crossings = sides.filter { ($0.y > y) != ($1.y > y) }
+            .map { $0.x + (y - $0.y) / ($1.y - $0.y) * ($1.x - $0.x) }.sorted()
+        let inside = stride(from: 0, to: crossings.count - 1, by: 2).map { (crossings[$0], crossings[$0 + 1]) }
+        if let centre, centre.y == y, inside.contains(where: { $0.0 < centre.x && centre.x < $0.1 }) { return centre }
+        guard var widest = inside.first else {
+            return CGPoint(x: edge.map(\.x).reduce(0, +) / CGFloat(edge.count), y: y)
+        }
+        // Of two as wide the first, whatever the rounding: it would jump.
+        for next in inside where next.1 - next.0 > (widest.1 - widest.0) * 1.001 { widest = next }
+        return CGPoint(x: (widest.0 + widest.1) / 2, y: y)
     }
 
     /// Three control points (centre, and the ends of two axes) define an affine

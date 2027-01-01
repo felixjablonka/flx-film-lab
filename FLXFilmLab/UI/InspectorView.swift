@@ -6,6 +6,9 @@ struct InspectorView: View {
     @AppStorage("vocabulary") private var vocabularyRaw = Vocabulary.photographic.rawValue
     /// The films left out of the Film menu (Settings, Films).
     @AppStorage(FilmMenu.hiddenKey) private var hiddenFilms = ""
+    /// Custom chosen for this picture's crop: its sides show, to be typed,
+    /// also while they are 1 to 1 (`CropChoice`).
+    @State private var typesCrop = false
 
     private var vocabulary: Vocabulary { Vocabulary(rawValue: vocabularyRaw) ?? .photographic }
 
@@ -17,7 +20,7 @@ struct InspectorView: View {
         // when what it shows has changed: its key holds everything it reads.
         ScrollView {
             VStack(alignment: .leading, spacing: 0) {
-                Redrawn(Inputs(r.frameGeometry, model.isCropping, model.isLevelling, model.hasImage)) {
+                Redrawn(Inputs(r.frameGeometry, typesCrop, model.isCropping, model.isLevelling, model.hasImage)) {
                     cropSection
                 }
                 Redrawn(Inputs(r.filmStock, r.printStock, r.filmFormat, r.cameraSharpness, r.scanFilm,
@@ -52,6 +55,7 @@ struct InspectorView: View {
                                r.glareAmount, r.densityCurveGamma)) {
                     filmCharacterSection
                 }
+                Redrawn(Inputs(r.border, model.fileURL)) { borderSection }
                 Redrawn(Inputs(r.outputColorSpace, r.gamutCompress)) {
                     outputSection
                 }
@@ -60,6 +64,7 @@ struct InspectorView: View {
             .padding(.bottom, 24)
         }
         .frame(width: pt(296))
+        .onChange(of: model.fileURL) { typesCrop = false }
         // Not under the toolbar: there the material lightened the bar over the
         // inspector only, a break between Paste and Presets.
         .background(.ultraThinMaterial, ignoresSafeAreaEdges: [])
@@ -101,8 +106,12 @@ struct InspectorView: View {
 
     private var geometry: FrameGeometry { model.recipe.geometry }
 
-    private var cropAspect: Binding<CropAspect> {
-        Binding(get: { model.recipe.geometry.aspect }, set: { model.setCropAspect($0) })
+    private var cropChoice: Binding<CropChoice> {
+        Binding(get: { CropChoice(model.recipe.geometry, typing: typesCrop) },
+                set: { choice in
+                    typesCrop = choice == .custom
+                    model.setCrop(choice)
+                })
     }
 
     private var straighten: Binding<Double> {
@@ -114,6 +123,7 @@ struct InspectorView: View {
                 set: { value in
                     var g = model.recipe.geometry
                     g[keyPath: side] = value
+                    typesCrop = true
                     model.setCustomAspect(width: g.customWidth, height: g.customHeight)
                 })
     }
@@ -126,18 +136,18 @@ struct InspectorView: View {
                     .toggleStyle(.button).controlSize(.panel(.small))
                     .disabled(!model.hasImage)
                     .help("Show the whole frame with the crop on it, to drag its corners and edges (⌘R).")
-                Picker("", selection: cropAspect) {
-                    ForEach(CropAspect.allCases) { Text($0.rawValue).tag($0) }
+                Picker("", selection: cropChoice) {
+                    ForEach(CropChoice.allCases) { Text($0.rawValue).tag($0) }
                 }
                 .labelsHidden().controlSize(.panel(.small)).frame(maxWidth: pt(104))
-                .help("The crop's proportions. Original keeps the frame's own; Free has none.")
+                .help("The crop's proportions. Original keeps the frame's own, Custom takes any you type, and Free has none.")
                 Button { model.swapCropOrientation() } label: { Image(systemName: "rectangle.portrait.rotate") }
                     .buttonStyle(.borderless).controlSize(.panel(.small))
-                    .disabled(geometry.aspect == .free || !model.hasImage)
+                    .disabled([.free, .square].contains(cropChoice.wrappedValue) || !model.hasImage)
                     .help("Stand the crop up, or lay it down.")
             }
 
-            if geometry.aspect == .custom {
+            if cropChoice.wrappedValue == .custom {
                 HStack(spacing: 4) {
                     TextField("Width", value: customSide(\.customWidth), format: .number)
                         .frame(width: pt(52))
@@ -702,6 +712,21 @@ struct InspectorView: View {
 
     // MARK: Output
 
+    /// None until switched on, and none again when switched off as it starts.
+    private var border: Binding<PrintBorder> {
+        let none = PrintBorder(enabled: false)
+        return Binding(get: { model.recipe.border ?? none },
+                       set: { model.recipe.border = $0 == none ? nil : $0 })
+    }
+
+    private var borderSection: some View {
+        Section("Border",
+                subtitle: "Laid round the finished print. The picture keeps its shape and is never cut.",
+                expanded: false) {
+            BorderControls(border: border, picture: model.fileURL)
+        }
+    }
+
     private var outputSection: some View {
         Section("Output", expanded: false) {
             Picker("Colour space", selection: $model.recipe.outputColorSpace) {
@@ -795,6 +820,11 @@ private struct MaskRow: View {
                 SpecSlider(spec: Controls.maskContrast, physical: $mask.grade, vocabulary: vocabulary)
                 Toggle("Invert", isOn: $mask.inverted)
                     .font(.panel(10)).toggleStyle(.checkbox).controlSize(.panel(.mini))
+                if mask.shape == .polygon {
+                    Text("Drag the middle to move it, or a small dot on the outline to add a point there. Double-click a point to remove it.")
+                        .font(.panel(10)).foregroundStyle(.tertiary)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
             }
         }
         .padding(6)

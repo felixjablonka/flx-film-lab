@@ -1,6 +1,7 @@
 #pragma once
 
 #include "FrameGeometry.h"
+#include "PrintBorder.h"
 #include "PrintCurves.h"
 
 #include <QJsonObject>
@@ -74,6 +75,9 @@ struct LocalMask {
     double grade = 0;               // ISO-R points off the frame's grade; negative is harder
     bool inverted = false;
     bool enabled = true;
+    // A polygon keeps at least three points; an oval and a gradient theirs.
+    static constexpr size_t kFewestPoints = 3;
+    bool canLosePoint() const { return shape == MaskShape::Polygon && points.size() > kFewestPoints; }
     bool operator==(const LocalMask &) const = default;
 };
 
@@ -179,11 +183,23 @@ struct Recipe {
     // (ProfilePack::processed); none is its sheet's normal one, 70 F. Films
     // without processing curves ignore it.
     std::optional<double> processingTemperature;
+    // A border round the finished print; none until first touched, which is
+    // none, as in every recipe saved before there were borders. The engine
+    // never reads it: withoutBorder prints the same.
+    std::optional<PrintBorder> border;
     // What the file carries that the port does not model, kept as it was
     // read so it is written back the same.
     QJsonObject extra;
 
     bool operator==(const Recipe &) const = default;
+    // The border to draw: none when there is none or it is switched off.
+    std::optional<PrintBorder> shownBorder() const { return border && border->enabled ? border : std::nullopt; }
+    Recipe withoutBorder() const
+    {
+        Recipe r = *this;
+        r.border.reset();
+        return r;
+    }
     bool keepsCameraSharpness() const { return cameraSharpness.value_or(false); }
     // The format's frame, long side by short, mm (FilmFormat.frameMM).
     double frameLongMM() const { return filmFormat == "35 mm" ? 36 : 84; }

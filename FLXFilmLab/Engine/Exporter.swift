@@ -125,28 +125,37 @@ enum Exporter {
     /// `metadata` is the source file's (`RawLoader.metadata(of:)`); what in it
     /// describes the photograph is written into the file too, and with
     /// `provenance`, what made the print. With `longEdge`, the print is shrunk
-    /// to that long edge first (`Resampler`), unless it is no larger. Returns
-    /// the size written.
+    /// to that long edge first (`Resampler`), unless it is no larger. With
+    /// `border`, it is laid on its canvas, and the long edge is the canvas's.
+    /// Returns the size written.
     @discardableResult
     static func write(linear full: [Float], width fullWidth: Int, height fullHeight: Int, to url: URL,
                       format: Format, colorSpace: String,
                       metadata: [CFString: Any]? = nil, provenance: Provenance? = nil,
-                      longEdge: Int? = nil) throws -> (width: Int, height: Int) {
-        let (width, height) = Resampler.size(width: fullWidth, height: fullHeight, longEdge: longEdge)
-        let linear = width == fullWidth && height == fullHeight
-            ? full : Resampler.shrink(full, width: fullWidth, height: fullHeight, to: (width, height))
+                      longEdge: Int? = nil, border: PrintBorder? = nil) throws -> (width: Int, height: Int) {
+        let bare = Resampler.size(width: fullWidth, height: fullHeight, longEdge: longEdge)
+        let layout = border?.layout(width: fullWidth, height: fullHeight, longEdge: longEdge)
+            ?? PrintBorder.Layout(width: bare.width, height: bare.height,
+                                  pictureWidth: bare.width, pictureHeight: bare.height, x: 0, y: 0)
+        let picture = (width: layout.pictureWidth, height: layout.pictureHeight)
+        let (width, height) = (layout.width, layout.height)
+        let linear = picture.width == fullWidth && picture.height == fullHeight
+            ? full : Resampler.shrink(full, width: fullWidth, height: fullHeight, to: picture)
         let cs = Renderer.cgColorSpace(named: colorSpace)
+        let paper = border?.components(in: cs).map { Float($0) } ?? [0, 0, 0]
         let encode = transferFunction(for: colorSpace)
 
         let image: CGImage
         if format.isSixteenBit {
             var pixels = [UInt16](repeating: 0, count: width * height * 3)
-            encodeRows(linear, into: &pixels, count: width * height) { v in UInt16(min(max(encode(v), 0), 1) * 65535 + 0.5) }
+            func whole(_ v: Float) -> UInt16 { UInt16(min(max(v, 0), 1) * 65535 + 0.5) }
+            encodeRows(linear, into: &pixels, layout: layout, border: paper.map(whole)) { v in whole(encode(v)) }
             image = try makeImage(pixels: &pixels, width: width, height: height,
                                   bitsPerComponent: 16, colorSpace: cs)
         } else {
             var pixels = [UInt8](repeating: 0, count: width * height * 3)
-            encodeRows(linear, into: &pixels, count: width * height) { v in UInt8(min(max(encode(v), 0), 1) * 255 + 0.5) }
+            func whole(_ v: Float) -> UInt8 { UInt8(min(max(v, 0), 1) * 255 + 0.5) }
+            encodeRows(linear, into: &pixels, layout: layout, border: paper.map(whole)) { v in whole(encode(v)) }
             image = try makeImage(pixels: &pixels, width: width, height: height,
                                   bitsPerComponent: 8, colorSpace: cs)
         }
@@ -272,19 +281,33 @@ enum Exporter {
         return image
     }
 
-    /// `count` RGBA pixels of `linear`, each channel above black encoded by
-    /// `value` into three of `pixels`: in bands over the cores, each pixel as
-    /// one loop would write it (a 45 MP picture took 0.2 s on one).
-    private static func encodeRows<T>(_ linear: [Float], into pixels: inout [T], count: Int,
-                                      _ value: @escaping (Float) -> T) {
-        let bands = max(1, min(64, count / 65_536))
+    /// The picture's RGBA pixels, `linear`, each channel above black encoded
+    /// by `value` into three of `pixels`, on its canvas as `layout` has it,
+    /// `border` round it: in bands of rows over the cores, each pixel as one
+    /// loop would write it (a 45 MP picture took 0.2 s on one).
+    private static func encodeRows<T>(_ linear: [Float], into pixels: inout [T], layout: PrintBorder.Layout,
+                                      border: [T], _ value: @escaping (Float) -> T) {
+        let (width, height) = (layout.width, layout.height)
+        let across = layout.x..<(layout.x + layout.pictureWidth), down = layout.y..<(layout.y + layout.pictureHeight)
+        let bands = max(1, min(64, height, width * height / 65_536))
         linear.withUnsafeBufferPointer { source in
             pixels.withUnsafeMutableBufferPointer { target in
-                // each band writes its own pixels, and none reads another's
-                nonisolated(unsafe) let source = source, target = target
+                // each band writes its own rows, and none reads another's
+                nonisolated(unsafe) let source = source, target = target, border = border, value = value
                 DispatchQueue.concurrentPerform(iterations: bands) { band in
-                    for i in (count * band / bands)..<(count * (band + 1) / bands) {
-                        for c in 0..<3 { target[i * 3 + c] = value(max(source[i * 4 + c], 0)) }
+                    func paint(_ y: Int, _ columns: Range<Int>) {
+                        for x in columns {
+                            for c in 0..<3 { target[(y * width + x) * 3 + c] = border[c] }
+                        }
+                    }
+                    for y in (height * band / bands)..<(height * (band + 1) / bands) {
+                        guard down.contains(y) else { paint(y, 0..<width); continue }
+                        paint(y, 0..<across.lowerBound)
+                        let from = (y - down.lowerBound) * across.count * 4, to = (y * width + across.lowerBound) * 3
+                        for i in 0..<across.count {
+                            for c in 0..<3 { target[to + i * 3 + c] = value(max(source[from + i * 4 + c], 0)) }
+                        }
+                        paint(y, across.upperBound..<width)
                     }
                 }
             }

@@ -21,7 +21,8 @@ struct MotionContentView: View {
                            close: { model.showsGrid = false },
                            flag: { model.flagSelection($0) },
                            flagOne: { model.flag($1, for: [$0]) },
-                           duplicate: { model.duplicate($0) })
+                           duplicate: { model.duplicate($0) },
+                           deleteRejected: deleteRejected)
             } else {
             if showSidebar {
                 FolderSidebar(browser: model.browser,
@@ -31,9 +32,9 @@ struct MotionContentView: View {
                               flagOne: { model.flag($1, for: [$0]) },
                               pasteToSelected: { model.pasteLookToSelected() },
                               exportSelected: { MotionPanels.exportSelected(model) },
-                              cancelBatch: { model.cancelExport() },
                               duplicate: { model.duplicate($0) },
                               deleteDuplicates: { DuplicatePanels.confirmDelete($0) { model.deleteDuplicates($0) } },
+                              deleteRejected: deleteRejected,
                               showGrid: { model.showsGrid = true })
                     .equatable()
                     .id(textSize)
@@ -44,7 +45,7 @@ struct MotionContentView: View {
                 TransportBar(playback: model.playback)
             }
             Divider()
-            MotionInspector(model: model, onExport: chooseExport, onExportLUT: chooseLUTExport)
+            MotionInspector(model: model, onExportLUT: chooseLUTExport)
                 .id(textSize)
             }
         }
@@ -148,7 +149,6 @@ struct MotionContentView: View {
             Button("") { model.showLog.toggle() }.keyboardShortcut("\\", modifiers: [])
             Button("") { model.surround = model.surround.next }.keyboardShortcut("b", modifiers: .command)
             Button("", action: chooseClip).keyboardShortcut("o", modifiers: .command)
-            Button("", action: chooseExport).keyboardShortcut("e", modifiers: .command)
         }
         .opacity(0)
         .allowsHitTesting(false)
@@ -156,9 +156,11 @@ struct MotionContentView: View {
 
     // MARK: Panels
 
-    private func chooseClip() { MotionPanels.chooseClip(model) }
+    private func deleteRejected() {
+        RejectPanels.confirmDelete(in: model.browser, exporting: model.isExporting) { await model.deleteRejected($0) }
+    }
 
-    private func chooseExport() { MotionPanels.chooseExport(model) }
+    private func chooseClip() { MotionPanels.chooseClip(model) }
 
     private func chooseLUTExport() {
         let panel = NSSavePanel()
@@ -180,13 +182,29 @@ enum MotionPanels {
         if panel.runModal() == .OK, let url = panel.url { model.open(url) }
     }
 
+    /// The toolbar's Export: the clip on screen, or those selected.
+    static func export(_ model: ClipModel) {
+        switch model.browser.exportTarget(inGrid: model.showsGrid) {
+        case .onScreen: chooseExport(model)
+        case .selection: exportSelected(model)
+        }
+    }
+
+    /// ⌘E: the clip on screen, whatever else is selected; in the grid, which
+    /// shows no one clip, the toolbar's.
+    static func exportThis(_ model: ClipModel) {
+        if model.showsGrid { export(model) } else { chooseExport(model) }
+    }
+
     static func chooseExport(_ model: ClipModel) {
         guard model.clip != nil, !model.isExporting else { return }
-        let panel = NSSavePanel()
-        panel.allowedContentTypes = [.quickTimeMovie]
-        panel.nameFieldStringValue = model.suggestedExportName
-        panel.directoryURL = model.exportFolder
-        if panel.runModal() == .OK, let url = panel.url { model.export(to: url) }
+        model.startExport { start in
+            let panel = NSSavePanel()
+            panel.allowedContentTypes = [.quickTimeMovie]
+            panel.nameFieldStringValue = model.suggestedExportName
+            panel.directoryURL = start.folder
+            if panel.runModal() == .OK, let url = panel.url { model.export(to: url, start: start) } else { start.tidy() }
+        }
     }
 
     static func openFolder(_ model: ClipModel) {
@@ -201,14 +219,21 @@ enum MotionPanels {
     static func exportSelected(_ model: ClipModel) {
         let count = model.browser.selectedForBatch.count
         guard count > 0, model.browser.batch == nil, !model.isExporting else { return }
-        let panel = NSOpenPanel()
-        panel.canChooseDirectories = true
-        panel.canChooseFiles = false
-        panel.canCreateDirectories = true
-        panel.prompt = "Export Here"
-        panel.message = "Choose where the \(count) clip\(count == 1 ? "" : "s") go, as \(model.look.export.title)"
-        panel.directoryURL = model.exportSelectedFolder
-        if panel.runModal() == .OK, let url = panel.url { model.exportSelected(to: url) }
+        model.startSelectedExport { start in
+            let panel = NSOpenPanel()
+            panel.canChooseDirectories = true
+            panel.canChooseFiles = false
+            panel.canCreateDirectories = true
+            panel.prompt = "Export Here"
+            panel.message = "Choose where the \(count == 1 ? "clip goes" : "\(count) clips go"), as \(model.look.export.title)"
+                + ExportSubfolder.phrase(.standard)
+            panel.directoryURL = start.folder
+            if panel.runModal() == .OK, let url = panel.url {
+                model.exportSelected(to: url, start: start)
+            } else {
+                start.tidy()
+            }
+        }
     }
 
 }
@@ -258,9 +283,12 @@ enum MotionBar {
     struct ExportItem: View {
         @ObservedObject var model: ClipModel
         var body: some View {
-            Button { MotionPanels.chooseExport(model) } label: { Label("Export", systemImage: "square.and.arrow.up") }
-                .disabled(model.clip == nil || model.isExporting)
-                .help("Write the graded clip (⌘E)")
+            ExportButton(browser: model.browser, inGrid: model.showsGrid, ready: model.clip != nil,
+                         clip: model.singleExport, part: model.exportProgress ?? 0,
+                         help: "Write the graded clip (⌘E): every frame at full size, with the audio copied as it is, in the format beside this. With several selected in the sidebar, Export asks: those, or only this one.",
+                         export: { MotionPanels.export(model) }, exportThis: { MotionPanels.exportThis(model) },
+                         stop: { model.cancelExport() })
+                .equatable()
         }
     }
 }

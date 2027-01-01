@@ -435,12 +435,14 @@ std::optional<Vec3d> codesAt(const VideoFrame &f, const FrameReading &r, int x, 
 // MARK: - The clip meter
 
 std::optional<double> clipHighlight(const std::string &path, const InputSettings &settings, LogFormat format,
-                                    int frames)
+                                    int frames, const std::function<bool()> &stop)
 {
     const ClipInfo info = readClipInfo(path);
     ClipReader reader(path);
     std::vector<double> perFrame;
     for (int k = 0; k < std::max(frames, 1); ++k) {
+        if (stop && stop())
+            return std::nullopt;
         const double t = info.duration > 0 ? info.duration * (k + 0.5) / frames : 0;
         const auto frame = reader.frameAt(t);
         if (!frame)

@@ -56,6 +56,13 @@ final class DocumentModel: ObservableObject {
             edited { $0.recipe = oldValue }
             scheduleRecord()
             guard !applyingEdits else { return }
+            // A border is drawn round the print on screen: nothing to print
+            // again. The sidebar's picture is made as after any other edit,
+            // the first time one has settings of its own.
+            if oldValue.border != recipe.border, oldValue.withoutBorder == recipe.withoutBorder {
+                schedulePrintKeep()
+                return
+            }
             // The film's reference illuminant sets the decode white balance, so
             // changing stock in that mode means re-decoding.
             if whiteBalance == .filmReference, oldValue.filmStock != recipe.filmStock {
@@ -135,7 +142,8 @@ final class DocumentModel: ObservableObject {
     @Published var showsGrid = false
     @Published var showsExportPanel = false
     /// Where Export's panel opens, set as it is asked for (`askToExport`).
-    private(set) var exportPanelFolder: URL?
+    var exportPanelFolder: URL? { exportStart.folder }
+    private var exportStart = ExportStart()
     @Published var showsPresetNaming = false
     @Published var showsLongEdgeSheet = false
     /// The original of the picture on screen, whole, at the preview's size.
@@ -291,6 +299,8 @@ final class DocumentModel: ObservableObject {
     private var printTask: Task<Void, Never>?
     private var memoryPressure: DispatchSourceMemoryPressure?
     private var batchCancel: BatchCancel?
+    /// Export is writing the picture on screen.
+    private(set) var isExportingOne = false
 
     init(presetStore: PresetStore = PresetStore(), defaults: UserDefaults = .standard,
          library: ImageLibrary? = nil) {
@@ -621,8 +631,8 @@ final class DocumentModel: ObservableObject {
     }
 
     /// Put copied or saved settings on the image on screen: film, paper,
-    /// print or light table, camera filter, every slider and auto, and white
-    /// balance. Masks, gradients and the crop belong to the frame they were
+    /// print or light table, camera filter, every slider and auto, the border
+    /// and white balance. Masks, gradients and the crop belong to the frame they were
     /// made for, so this image keeps its own.
     private func put(_ edits: ImageEdits) {
         var pasted = edits
@@ -746,7 +756,7 @@ final class DocumentModel: ObservableObject {
         }
         renderInFlight = true
         preview.isRendering = true
-        let recipe = self.recipe
+        let recipe = self.recipe.withoutBorder
         let sourceID = loaded.sourceID
         let wholeFrame = isCropping
         let metering = shapeBeforeCropping
@@ -756,11 +766,11 @@ final class DocumentModel: ObservableObject {
                 result = .success(try await engine.render(recipe, for: sourceID, wholeFrame: wholeFrame,
                                                           metering: metering))
             } catch { result = .failure(error) }
-            self?.finishRender(result, sourceID: sourceID)
+            self?.finishRender(result, sourceID: sourceID, wholeFrame: wholeFrame)
         }
     }
 
-    private func finishRender(_ result: Result<RenderEngine.Output?, Error>, sourceID: Int) {
+    private func finishRender(_ result: Result<RenderEngine.Output?, Error>, sourceID: Int, wholeFrame: Bool) {
         renderInFlight = false
         preview.isRendering = false
         // An edit's frame, or the picture's first (a frame of one replaced
@@ -773,7 +783,7 @@ final class DocumentModel: ObservableObject {
             // A frame for an image that has since been replaced is dropped;
             // the follow-up render below draws the new one.
             if let output, sourceID == loaded?.sourceID {
-                preview.show(output)
+                preview.show(output, wholeFrame: wholeFrame)
                 resolvedRecipe = output.resolved
                 // Published only when they move: the inspector redraws for them.
                 if meteredExposureEV != output.metered.exposureEV { meteredExposureEV = output.metered.exposureEV }
@@ -799,6 +809,15 @@ final class DocumentModel: ObservableObject {
     /// Print the picture on screen at full size and write it to `url`, its
     /// long edge shrunk to `longEdge` when that is smaller (`ExportSize`).
     func export(to url: URL, format: Exporter.Format, longEdge: Int? = nil) async {
+        // the sub-folder made for the panel, where the picture went elsewhere
+        // or could not be written
+        let start = exportStart
+        exportStart = .init()
+        isExportingOne = true
+        defer {
+            isExportingOne = false
+            start.tidy()
+        }
         guard let engine, let loaded, canExport else {
             errorMessage = "Wait for the image to finish loading, then export."
             return
@@ -1068,16 +1087,39 @@ final class DocumentModel: ObservableObject {
         prefetchNeighbours()
     }
 
-    /// Export's panel, opening in the picture's folder or the person's own
-    /// (`ExportDestination`), as Settings has it now.
+    /// Export's panel, opening in the picture's folder or the person's own, or
+    /// a sub-folder of it, as Settings has it now (`FolderBrowser.startExport`).
     func askToExport() {
-        exportPanelFolder = ExportDestination.start(for: fileURL?.itemFolder, defaults)
-        showsExportPanel = true
+        guard !showsExportPanel else { return }
+        let picture = fileURL
+        browser.startExport(from: picture?.itemFolder, item: picture,
+                            one: (filmPack?.name, { picture.map { .of(picture: $0.itemFile) } ?? .init() }), defaults,
+                            slow: { [weak self] in self?.status = Self.readingDates }) { [weak self] start in
+            guard let self else { return }
+            if status == Self.readingDates { status = statusLine }
+            guard fileURL == picture, !showsExportPanel else { return start.tidy() }
+            exportStart = start
+            showsExportPanel = true
+        }
     }
 
-    /// Where Export Selected's panel opens: the folder on show, or the
-    /// person's own.
-    var exportSelectedFolder: URL? { ExportDestination.start(for: browser.folder, defaults) }
+    /// Export's panel closed with nothing to write.
+    func exportPanelCancelled() {
+        exportStart.tidy()
+        exportStart = .init()
+    }
+
+    /// Where Export Selected's panel opens: the folder on show or the person's
+    /// own, or a sub-folder of it.
+    func startSelectedExport(then: @escaping @MainActor @Sendable (ExportStart) -> Void) {
+        browser.startExport(from: browser.folder, item: fileURL, one: nil, defaults,
+                            slow: { [weak self] in self?.status = Self.readingDates }) { [weak self] start in
+            if let self, status == Self.readingDates { status = statusLine }
+            then(start)
+        }
+    }
+
+    private static let readingDates = "Reading when the folder's first picture was taken…"
 
     /// Print every picture selected but the rejects at full size into
     /// `folder`, one after another, each with its own settings, or, never
@@ -1085,47 +1127,50 @@ final class DocumentModel: ObservableObject {
     /// and write each at Export's size (`longEdge`). Each is metered on its
     /// own preview-sized decode, so it prints as it would on screen. The names
     /// are the picture's and the film's, as Export's; a name already taken
-    /// gets a number.
-    func exportSelected(to folder: URL, format: Exporter.Format, longEdge: Int? = nil) {
-        guard browser.batch == nil else { return }
+    /// gets a number. `start` is where the panel opened, tidied up once done;
+    /// with sub-folders by film or camera it names each picture's own in
+    /// `folder` (`ExportStart.folder`).
+    func exportSelected(to folder: URL, format: Exporter.Format, longEdge: Int? = nil, start: ExportStart = .init()) {
+        guard browser.batch == nil else { return start.tidy() }
         recordCurrent()
         let urls = browser.selectedForBatch
-        guard !urls.isEmpty else { return }
-        var taken = Set<String>()
-        let jobs: [(url: URL, edits: ImageEdits, target: URL)] = urls.map { url in
+        guard !urls.isEmpty else { return start.tidy() }
+        let jobs: [(url: URL, edits: ImageEdits, film: String?)] = urls.map { url in
             let edits = edits(for: url)
-            let film = (try? PackLibrary.shared.pack(edits.recipe.filmStock))?.name
-                .replacingOccurrences(of: " ", with: "") ?? "film"
-            let stem = url.exportStem + "_" + film
-            var name = stem + "." + format.fileExtension
-            var n = 2
-            while taken.contains(name.lowercased())
-                    || FileManager.default.fileExists(atPath: folder.appendingPathComponent(name).path) {
-                name = "\(stem)-\(n).\(format.fileExtension)"
-                n += 1
-            }
-            taken.insert(name.lowercased())
-            return (url, edits, folder.appendingPathComponent(name))
+            return (url, edits, (try? PackLibrary.shared.pack(edits.recipe.filmStock))?.name)
         }
+        let namesCamera = start.each?.subfolder.namesCamera == true
         let cancel = BatchCancel()
         batchCancel = cancel
         let proxy = proxyMaxDimension
         browser.batch = .init(done: 0, total: jobs.count, current: jobs[0].url.itemName, folder: folder)
         Task { [weak self] in
-            var failures: [String] = []
+            var failures: [String] = [], taken = Set<String>(), written = 0
             for (i, job) in jobs.enumerated() {
                 if cancel.isCancelled { break }
-                self?.browser.batch?.done = i
-                self?.browser.batch?.current = job.url.itemName
-                let result = await Task.detached(priority: .utility) {
-                    Result { try DocumentModel.printSelected(job.url.itemFile, edits: job.edits, previewSize: proxy,
-                                                             to: job.target, format: format, longEdge: longEdge) }
+                self?.browser.advance(to: i, job.url.itemName)
+                let (target, result) = await Task.detached(priority: .utility) { [taken] in
+                    let file = job.url.itemFile
+                    let into = start.folder(in: folder, film: job.film, camera: namesCamera ? .of(picture: file) : .init())
+                    let stem = job.url.exportStem + "_" + (job.film?.replacingOccurrences(of: " ", with: "") ?? "film")
+                    let target = ExportStart.unused(stem, "-", format.fileExtension, in: into, besides: taken)
+                    return (target, Result {
+                        let own = into == folder ? .init() : try ExportStart.making(into)
+                        defer { own.tidy() }
+                        try DocumentModel.printSelected(file, edits: job.edits, previewSize: proxy,
+                                                        to: target, format: format, longEdge: longEdge)
+                    })
                 }.value
+                taken.insert(target.path.lowercased())
                 if case .failure(let error) = result {
                     failures.append("\(job.url.itemName): \(error.localizedDescription)")
                 }
+                written = i + 1
             }
-            self?.finishBatch(failures: failures, total: jobs.count, cancelled: cancel.isCancelled, folder: folder)
+            start.tidy()
+            // stopped during the last one, it had them all
+            self?.finishBatch(failures: failures, done: written, total: jobs.count,
+                              cancelled: written < jobs.count, folder: folder)
         }
     }
 
@@ -1188,11 +1233,78 @@ final class DocumentModel: ObservableObject {
             openedWith[url] = nil
             visited.removeAll { $0 == url }
         }
-        browser.remove(duplicates: doomed)
+        browser.remove(doomed)
     }
 
-    private func finishBatch(failures: [String], total: Int, cancelled: Bool, folder: URL) {
-        let done = browser.batch?.done ?? 0
+    /// Delete Rejected, once confirmed: the rejected files to the Trash with
+    /// the settings beside them, the rejected duplicates of files that stay
+    /// deleted. The picture on screen, if it goes, gives way to the next.
+    /// Returns what could not be moved, each with why: those stay, rejected.
+    func deleteRejected(_ plan: RejectedPlan) async -> [String] {
+        guard browser.batch == nil, browser.deleting == 0 else { return [] }
+        // what is on screen is kept first, so it is there if it is put back
+        recordCurrent()
+        browser.deleting = plan.files.count
+        let outcome = await library.trash(plan.files)
+        browser.deleting = 0
+        let files = Set(outcome.gone)
+        // in the list as it is by now: another folder may have been opened
+        let gone = Set(browser.items.map(\.url).filter { files.contains($0.itemFile) })
+        if let leaving = pendingURL ?? fileURL, files.contains(leaving.itemFile) {
+            if let next = browser.survivor(of: leaving, leaving: gone.union(plan.duplicates)) {
+                browser.selection = [next]
+                open(url: next)
+            } else {
+                closePicture()
+            }
+        }
+        for url in Set(editsByImage.keys).union(openedWith.keys).union(historyByImage.keys)
+        where files.contains(url.itemFile) {
+            editsByImage[url] = nil
+            historyByImage[url] = nil
+            openedWith[url] = nil
+        }
+        visited.removeAll { files.contains($0.itemFile) }
+        browser.remove(gone)
+        deleteDuplicates(plan.duplicates)
+        if pendingURL == nil { prefetchNeighbours() }
+        return outcome.failed.map { "\($0.file.itemName): \($0.reason)" }
+    }
+
+    /// No picture on screen, as at launch: the last one's file has gone.
+    private func closePicture() {
+        decodeTask?.cancel()
+        sourceGeneration += 1
+        requested = nil
+        isDecoding = false
+        prefetchTask?.cancel()
+        aheadGate.dropAll()
+        decodingAhead = nil
+        recordTask?.cancel()
+        printTask?.cancel()
+        loupeOn = false
+        showOriginal = false
+        _ = history.swap(for: .init())
+        history.unrecorded {
+            applyingEdits = true
+            isCropping = false
+            applyingEdits = false
+        }
+        loaded = nil
+        decoded = [:]
+        fileURL = nil
+        pendingURL = nil
+        browser.current = nil
+        preview.clear()
+        resolvedRecipe = nil
+        meteredExposureEV = nil
+        meteredBrightness = nil
+        meteredGrade = nil
+        status = statusLine
+    }
+
+    private func finishBatch(failures: [String], done: Int, total: Int, cancelled: Bool, folder: URL) {
+        browser.result = .init(done: done, total: total, noun: "print", cancelled: cancelled, folder: folder, failures: failures)
         browser.batch = nil
         batchCancel = nil
         if cancelled {
@@ -1224,8 +1336,8 @@ final class DocumentModel: ObservableObject {
     }
 
     /// Decode `source` at full size and print it with `resolved`, every meter
-    /// already read, into `url`, shrunk to `longEdge` when that is smaller:
-    /// Export's render, the batch's too. Returns the size written.
+    /// already read, into `url`, with its border if it has one, shrunk to
+    /// `longEdge` when that is smaller: Export's render, the batch's too. Returns the size written.
     @discardableResult
     nonisolated static func printFullSize(_ source: URL, options: RawLoader.Options, resolved: Recipe, to url: URL,
                                           format: Exporter.Format,
@@ -1256,7 +1368,8 @@ final class DocumentModel: ObservableObject {
         return try Exporter.write(linear: linear, width: width, height: height,
                                   to: url, format: format, colorSpace: resolved.outputColorSpace,
                                   metadata: RawLoader.metadata(of: source),
-                                  provenance: Exporter.Provenance(recipe: resolved), longEdge: longEdge)
+                                  provenance: Exporter.Provenance(recipe: resolved), longEdge: longEdge,
+                                  border: resolved.shownBorder)
     }
 
     // MARK: - The loupe
@@ -1376,7 +1489,7 @@ final class DocumentModel: ObservableObject {
             return
         }
         loupeInFlight = true
-        let recipe = self.recipe, centre = loupeCentre, size = loupeSize, sourceID = loaded.sourceID
+        let recipe = self.recipe.withoutBorder, centre = loupeCentre, size = loupeSize, sourceID = loaded.sourceID
         Task { [weak self] in
             let image = try? await engine.renderLoupe(recipe, centre: centre, width: size.width,
                                                       height: size.height, key: key, for: sourceID)
@@ -1457,6 +1570,10 @@ final class DocumentModel: ObservableObject {
     func turn(clockwise: Bool) { editGeometry { g, _ in g.turn(clockwise: clockwise) } }
     func flip(horizontal: Bool) { editGeometry { g, _ in g.flip(horizontal: horizontal) } }
     func setCropAspect(_ aspect: CropAspect) { editGeometry { g, frame in g.setAspect(aspect, frame: frame) } }
+    /// One of the crop menu's.
+    func setCrop(_ choice: CropChoice) {
+        if choice == .square { setCustomAspect(width: 1, height: 1) } else { setCropAspect(choice.aspect) }
+    }
     func swapCropOrientation() { editGeometry { g, frame in g.swapOrientation(frame: frame) } }
 
     func setCustomAspect(width: Double, height: Double) {
@@ -1634,13 +1751,25 @@ final class DocumentModel: ObservableObject {
 final class PrintPreview: ObservableObject {
     @Published fileprivate(set) var image: CGImage?
     @Published fileprivate(set) var map: GeometryMap?
+    /// Whether it shows the whole frame, for drawing the crop on, not the
+    /// print as cut.
+    @Published fileprivate(set) var isWholeFrame = false
     @Published fileprivate(set) var histogram: PrintHistogram?
     @Published fileprivate(set) var isRendering = false
     @Published fileprivate(set) var milliseconds: Double = 0
     @Published fileprivate(set) var loupeImage: CGImage?
 
-    fileprivate func show(_ output: RenderEngine.Output) {
+    fileprivate func clear() {
+        image = nil
+        map = nil
+        histogram = nil
+        loupeImage = nil
+        milliseconds = 0
+    }
+
+    fileprivate func show(_ output: RenderEngine.Output, wholeFrame: Bool) {
         image = output.image
+        if isWholeFrame != wholeFrame { isWholeFrame = wholeFrame }
         map = output.map
         histogram = output.histogram
         milliseconds = output.milliseconds

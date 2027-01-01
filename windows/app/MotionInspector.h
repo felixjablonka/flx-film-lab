@@ -24,7 +24,6 @@ public:
     void listFilms() { refresh(); }
 
 signals:
-    void exportRequested();
     void exportLUTRequested();
 
 private:

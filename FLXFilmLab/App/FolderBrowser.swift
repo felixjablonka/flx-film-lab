@@ -119,7 +119,18 @@ final class FolderBrowser: ObservableObject {
     /// Whether there are settings copied, for Paste Settings to Selected.
     @Published var hasCopiedSettings = false
     /// The batch export under way, if one is.
-    @Published var batch: BatchProgress?
+    @Published var batch: BatchProgress? {
+        didSet {
+            if batch != nil, oldValue == nil, result != nil { result = nil }
+            awake.isOn = batch != nil
+        }
+    }
+    /// How the last export ended, until the next begins.
+    @Published var result: BatchResult?
+    private let awake = StayAwake()
+    /// How many files are on their way to the Trash (Delete Rejected): some
+    /// 10 ms each from iCloud Drive, 0.3 from the Mac's own disk.
+    @Published var deleting = 0
     let thumbnails: ThumbnailStore
     /// The grid's larger pictures (FolderGrid), 768 px on the long side, sharp
     /// in its widest cells on a Retina screen, some 1.5 MB each: made when the
@@ -161,13 +172,6 @@ final class FolderBrowser: ObservableObject {
         }
     }
 
-    struct BatchProgress: Equatable {
-        var done: Int
-        var total: Int
-        var current: String
-        var folder: URL
-    }
-
     /// A row has come into view: its picture, the print if it has settings
     /// of its own.
     func requestThumbnail(_ url: URL) {
@@ -194,11 +198,13 @@ final class FolderBrowser: ObservableObject {
     }
 
     /// The pictures the sidebar lists, in its order.
-    var shown: [Item] {
+    var shown: [Item] { filter == .all ? items : items.filter { lists($0.url) } }
+
+    private func lists(_ url: URL) -> Bool {
         switch filter {
-        case .all: return items
-        case .picks: return items.filter { flags[$0.url] == .pick }
-        case .withoutRejects: return items.filter { flags[$0.url] != .reject }
+        case .all: return true
+        case .picks: return flags[url] == .pick
+        case .withoutRejects: return flags[url] != .reject
         }
     }
 
@@ -211,12 +217,51 @@ final class FolderBrowser: ObservableObject {
     /// How many of the selection are rejects, which batch actions leave out.
     var selectedRejects: Int { selection.filter { flags[$0] == .reject }.count }
 
+    /// How many of the folder are rejects, whatever the filter shows.
+    var rejects: Int { flags.values.filter { $0 == .reject }.count }
+
+    /// The folder in one line, for the heads of the sidebar and the grid.
+    var summary: String {
+        if deleting > 0 { return "Moving \(deleting) to the Trash…" }
+        let shown = shown.count, all = items.count
+        let picks = flags.values.filter { $0 == .pick }.count
+        var parts = [shown == all ? "\(all) \(kind.noun)\(all == 1 ? "" : "s")" : "\(shown) of \(all)"]
+        if picks > 0 { parts.append("\(picks) picked") }
+        if rejects > 0 { parts.append("\(rejects) rejected") }
+        return parts.joined(separator: " · ")
+    }
+
+    /// What Delete Rejected would do: the whole folder's rejects, not the
+    /// selection's alone.
+    var rejectedPlan: RejectedPlan { RejectedPlan(items: items.map(\.url), flags: flags) }
+
+    /// What to show in the place of `url` once `gone` are off the list: the
+    /// next after it that stays, else the nearest before it, of those the
+    /// filter shows, else of all. None when nothing stays.
+    func survivor(of url: URL, leaving gone: Set<URL>) -> URL? {
+        let all = items.map(\.url)
+        let at = all.firstIndex(of: url) ?? 0
+        let order = Array(all[at...]) + all[..<at].reversed()
+        let listed = Set(shown.map(\.url))
+        return order.first { !gone.contains($0) && listed.contains($0) } ?? order.first { !gone.contains($0) }
+    }
+
     /// The picture `offset` places from `url` among those listed.
     func neighbour(of url: URL, offset: Int) -> URL? {
         let list = shown
-        guard let i = list.firstIndex(where: { $0.url == url }) else { return list.first?.url }
-        let j = i + offset
+        guard let j = place(from: url, offset: offset) else { return list.first?.url }
         return list.indices.contains(j) ? list[j].url : nil
+    }
+
+    /// Where `offset` places from `url` is among those listed, which may be
+    /// past either end; none if the folder has no such picture. One the filter
+    /// has just left out, rejected under No Rejects, is stepped from where it
+    /// was: the next listed after it has moved up into its place, and is one
+    /// step on; a row up or down is counted from there.
+    func place(from url: URL, offset: Int) -> Int? {
+        guard let i = items.firstIndex(where: { $0.url == url }) else { return nil }
+        let at = items[..<i].reduce(0) { $0 + (lists($1.url) ? 1 : 0) }
+        return !lists(url) && offset == 1 ? at : at + offset
     }
 
     /// The folder's files, `items`, and their duplicates that `records` keep
@@ -245,6 +290,74 @@ final class FolderBrowser: ObservableObject {
         closeGrid()
     }
 
+    // MARK: Where an export starts
+
+    /// The days `shotDays` found for these files, for the next export.
+    private var daysShot: (files: [URL], days: (first: ExportSubfolder.Day, last: ExportSubfolder.Day)?)?
+    private var isStartingExport = false
+
+    /// Where the panel of an export from `source` opens, given to `then`: the
+    /// folder Settings has exports start in, or the sub-folder of it that they
+    /// name (`ExportDestination`, `ExportSubfolder`), made if it is not there.
+    /// At once, unless the sub-folder's name needs the days the folder's first
+    /// and last were shot or the camera: these are read off the main thread, half
+    /// a millisecond a picture, `slow` called if it takes longer than one waits
+    /// for unawares. `item` is what is exported, for a folder with nothing
+    /// listed in it; `one` its film and how to read its camera, nil for Export
+    /// Selected, which finds each its own sub-folder (`ExportStart.each`).
+    func startExport(from source: URL?, item: URL?, one: (film: String?, camera: @Sendable () -> ExportCamera)?,
+                     _ defaults: UserDefaults, slow: @escaping @MainActor @Sendable () -> Void = {},
+                     then: @escaping @MainActor @Sendable (ExportStart) -> Void) {
+        guard !isStartingExport else { return }
+        let base = ExportDestination.start(for: source, defaults)
+        var naming = ExportSubfolder.Naming(defaults, source: source)
+        naming.film = one?.film
+        let sorts = one == nil && !naming.subfolder.kinds.isEmpty
+        let start: @Sendable (ExportSubfolder.Naming) -> ExportStart = {
+            sorts ? ExportStart(each: $0, in: base) : ExportStart($0, in: base)
+        }
+        let listed = source?.standardizedFileURL == folder?.standardizedFileURL
+            ? items.map(\.url).filter { !$0.isDuplicate } : []
+        var unread = naming.subfolder.readsShot ? source : nil
+        if let daysShot, !listed.isEmpty, daysShot.files == listed {
+            (naming.shot, naming.last) = (daysShot.days?.first, daysShot.days?.last)
+            unread = nil
+        }
+        let camera = naming.subfolder.namesCamera ? one?.camera : nil
+        guard unread != nil || camera != nil else { return then(start(naming)) }
+        isStartingExport = true
+        let kind = kind
+        let waiting = Task {
+            try? await Task.sleep(for: .milliseconds(300))
+            if !Task.isCancelled { slow() }
+        }
+        Task { [naming, unread] in
+            let read = await Task.detached(priority: .userInitiated) {
+                var naming = naming
+                if let unread {
+                    var files = listed.isEmpty ? Self.listing(unread, kind: kind).map(\.url) : listed
+                    if files.isEmpty, let item { files = [item.itemFile] }
+                    let days = Self.shotDays(of: files, kind: kind)
+                    (naming.shot, naming.last) = (days?.first, days?.last)
+                }
+                if let camera { naming.camera = camera() }
+                return naming
+            }.value
+            waiting.cancel()
+            if unread != nil, !listed.isEmpty {
+                daysShot = (listed, read.shot.flatMap { first in read.last.map { (first, $0) } })
+            }
+            // the panel from the run loop, not from within this task: a modal
+            // one would hold up every other the main thread has to run
+            RunLoop.main.perform {
+                MainActor.assumeIsolated {
+                    self.isStartingExport = false
+                    then(start(read))
+                }
+            }
+        }
+    }
+
     func setFlag(_ flag: ImageLibrary.Flag?, for url: URL) { flags[url] = flag }
 
     func markEdited(_ url: URL) {
@@ -261,14 +374,17 @@ final class FolderBrowser: ObservableObject {
         items = ordered(items + [Item(url: url, size: file.size)])
     }
 
-    /// Duplicates deleted: out of the list, the selection and the flags.
-    func remove(duplicates urls: Set<URL>) {
+    /// Duplicates deleted, or files gone to the Trash with theirs: out of the
+    /// list, the selection and the flags.
+    func remove(_ urls: Set<URL>) {
         items.removeAll { urls.contains($0.url) }
         selection.subtract(urls)
         for url in urls {
             flags[url] = nil
             edited.remove(url)
         }
+        // never nothing selected with a picture on screen
+        if selection.isEmpty, let current, items.contains(where: { $0.url == current }) { selection = [current] }
     }
 
     /// One spelling for each file: absolute, with no base URL and no `.` or
@@ -321,7 +437,7 @@ final class FolderBrowser: ObservableObject {
                 // a duplicate was shot when its file was
                 let file = urls[i].itemFile
                 slots[i] = (kind == .pictures ? photoDate(file) : movieDate(file))
-                    ?? (try? file.resourceValues(forKeys: [.creationDateKey]))?.creationDate
+                    ?? madeDate(file)
             }
         }
         var dates: [URL: Date] = [:]
@@ -329,6 +445,54 @@ final class FolderBrowser: ObservableObject {
             if let date = found[i] { dates[url] = date }
         }
         return dates
+    }
+
+    /// The days the first and the last of `files` were shot, a folder's, for a
+    /// sub-folder named after them (`ExportSubfolder`): a picture's as its
+    /// camera's clock had it, wherever it has travelled since; a clip's here, as
+    /// movies record a moment and no zone. A file iCloud keeps only in the cloud
+    /// goes by when it was made: reading it would wait for its download.
+    nonisolated static func shotDays(of files: [URL], kind: Kind) -> (first: ExportSubfolder.Day, last: ExportSubfolder.Day)? {
+        let away = Set(files.filter(isInCloudOnly))
+        var dates = shotDates(files.filter { !away.contains($0) }, kind: kind)
+        for file in away { dates[file] = madeDate(file) }
+        func day(_ shot: (key: URL, value: Date)) -> ExportSubfolder.Day {
+            if kind == .pictures, !away.contains(shot.key), let day = photoDay(shot.key) { return day }
+            return .init(shot.value)
+        }
+        let byTime: ((key: URL, value: Date), (key: URL, value: Date)) -> Bool = { ($0.value, $0.key.path) < ($1.value, $1.key.path) }
+        guard let first = dates.min(by: byTime), let last = dates.max(by: byTime) else { return nil }
+        return (day(first), day(last))
+    }
+
+    /// Whether only `url`'s name and size are on this Mac, its contents in
+    /// iCloud (Optimise Mac Storage).
+    nonisolated static func isInCloudOnly(_ url: URL) -> Bool {
+        var info = stat()
+        return lstat(url.path, &info) == 0 && info.st_flags & UInt32(SF_DATALESS) != 0
+    }
+
+    nonisolated private static func madeDate(_ url: URL) -> Date? {
+        (try? url.resourceValues(forKeys: [.creationDateKey]))?.creationDate
+    }
+
+    /// The day in the text `photoDate` reads: the camera's own, not this
+    /// Mac's at that moment.
+    nonisolated static func photoDay(_ url: URL) -> ExportSubfolder.Day? {
+        let options = [kCGImageSourceShouldCache: false] as CFDictionary
+        guard let source = CGImageSourceCreateWithURL(url as CFURL, options),
+              let properties = CGImageSourceCopyPropertiesAtIndex(source, 0, options) as? [CFString: Any] else {
+            return nil
+        }
+        let exif = properties[kCGImagePropertyExifDictionary] as? [CFString: Any]
+        let tiff = properties[kCGImagePropertyTIFFDictionary] as? [CFString: Any]
+        let texts = [exif?[kCGImagePropertyExifDateTimeOriginal], exif?[kCGImagePropertyExifDateTimeDigitized],
+                     tiff?[kCGImagePropertyTIFFDateTime]]
+        for case let text as String in texts where exifDate(text, subseconds: nil, offset: nil) != nil {
+            let numbers = text.split { !$0.isNumber }.compactMap { Int($0) }
+            return .init(year: numbers[0], month: numbers[1], day: numbers[2])
+        }
+        return nil
     }
 
     /// A picture's EXIF date and time of the original, with its hundredths
@@ -476,9 +640,12 @@ final class ThumbnailStore: ObservableObject {
     }
 
     /// The key of a picture's print: the file as it is on disk, the settings
-    /// it is printed with, and the app that prints it.
+    /// it is printed with, and the app that prints it. A border is not in
+    /// it: the small pictures are shown without.
     nonisolated static func printKey(_ url: URL, edits: DocumentModel.ImageEdits, side: Int = size) -> String {
-        printKey(url, settings: json(edits), side: side)
+        var edits = edits
+        edits.recipe.border = nil
+        return printKey(url, settings: json(edits), side: side)
     }
 
     /// A clip's graded frame, by its grade.

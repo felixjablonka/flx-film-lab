@@ -1,3 +1,4 @@
+#include <functional>
 // flxport-checks: what the port decides without a picture, checked against
 // what the Mac app's own checks expect (tests/app, tests/checks,
 // tests/motionapp): the paper the film picker leaves the print on in either
@@ -8,7 +9,9 @@
 // says, as Settings asks (Provenance); oval gradients; the undo
 // steps' names; the library and its sidecars, read and written as the Mac app
 // reads and writes them (fixtures/, sidecars the Mac app wrote); a print shrunk
-// to Export's long edge, to the Mac checks' own numbers; and the decoder's
+// to Export's long edge, to the Mac checks' own numbers; a border's canvas and
+// colour, to theirs; a polygon mask's edge and the points
+// added on it; and the decoder's
 // detail steps beside a bright light, which printed as specks.
 //
 //   flxport-checks [--packs DIR]
@@ -20,17 +23,24 @@
 #include "../../app/EditNames.h"
 #include "Duplicates.h"
 #include "AppSettings.h"
+#include "ExportProgress.h"
+#include "ExportSubfolder.h"
+#include "FinerLow.h"
 #include "ImageLibrary.h"
 #include "Filters.h"
 #include "HEVCLevels.h"
+#include "LookLUT.h"
+#include "MaskRasterizer.h"
 #include "Motion.h"
 #include "Packs.h"
+#include "PrintBorder.h"
 #include "Provenance.h"
 #include "NoiseProfiles.h"
 #include "RawDetail.h"
 #include "Recipe.h"
 #include "Resampler.h"
 #include "SetupBuilder.h"
+#include "Vocabulary.h"
 
 #include <QJsonArray>
 #include <QJsonDocument>
@@ -39,6 +49,7 @@
 #include <QDir>
 #include <QElapsedTimer>
 #include <QFile>
+#include <QFileInfo>
 #include <QRegularExpression>
 #include <QTemporaryDir>
 #include <QThread>
@@ -245,6 +256,218 @@ void instantChecks(PackLibrary &packs)
           "the temperature is saved where it is set, and left out where not");
 }
 
+// The sub-folder exports go in, by name (tests/checks' ExportSubfolder), and
+// made and taken away again (ExportStart).
+void subfolderChecks()
+{
+    std::printf("the sub-folder exports go in\n");
+    const QDate eve(2026, 12, 24), later(2027, 1, 5);
+    struct With {
+        QString source = QStringLiteral("Christmas");
+        QDate shot = QDate(2026, 12, 24), last = {};
+        ExportCamera camera = ExportCamera::named(QStringLiteral("NIKON CORPORATION"), QStringLiteral("NIKON Z f"));
+        QString style = exportDateStyles().front(), separator = QStringLiteral("space"), own = QStringLiteral("Web");
+    };
+    const auto named = [&](const char *parts, const With &with) {
+        SubfolderNaming naming;
+        naming.subfolder = ExportSubfolder::fromValue(QString::fromUtf8(parts));
+        naming.source = with.source.isEmpty() ? QString() : QStringLiteral("/Pictures/") + with.source;
+        naming.shot = with.shot;
+        naming.last = with.last;
+        naming.exported = later;
+        naming.camera = with.camera;
+        naming.film = QStringLiteral("Kodak Portra 400");
+        naming.own = with.own;
+        naming.style = with.style;
+        naming.separator = with.separator;
+        return naming.name();
+    };
+    const auto joined = [](const QStringList &all) { return all.join(QStringLiteral(" | ")).toStdString(); };
+    QStringList each;
+    for (const char *part : {"none", "source", "exported", "shot", "shot+source", "film", "name", "make", "model"})
+        each << named(part, {});
+    check(each == QStringList({"", "Christmas", "20270105", "20261224", "20261224 Christmas", "Kodak Portra 400", "Web", "Nikon", "Z f"}),
+          "by each of its parts: " + joined(each));
+    With dashed, hyphen, noCamera, web;
+    dashed.style = exportDateStyles()[1];
+    dashed.separator = QStringLiteral("underscore");
+    hyphen.separator = QStringLiteral("hyphen");
+    noCamera.camera = {};
+    web.source = QStringLiteral("Web");
+    const QStringList together{named("shot+make+model", {}), named("make+model+shot", dashed), named("film+model", hyphen),
+                               named("model+source+name+exported", {}), named("make+model", noCamera),
+                               named("shot+model", noCamera), named("name+source", web)};
+    check(together == QStringList({"20261224 Nikon Z f", "Nikon_Z f_2026-12-24", "Kodak Portra 400-Z f", "Z f Christmas Web 20270105",
+                                   "", "20261224", "Web"}),
+          "put together in any order, what is not known or said already left out: " + joined(together));
+    QStringList kept;
+    for (const char *value : {"shot+make+model", "shot+shot+lens+film", "", "none"})
+        kept << ExportSubfolder::fromValue(QString::fromUtf8(value)).value();
+    check(kept == QStringList({"shot+make+model", "shot+film", "none", "none"}),
+          "kept by its parts, each once, one not known left out: " + joined(kept));
+    ExportSubfolder chosen;
+    QStringList steps;
+    using P = SubfolderPart;
+    const std::vector<std::function<void(ExportSubfolder &)>> edits{
+        [](auto &s) { s.add(P::Model); }, [](auto &s) { s.add(P::Shot); }, [](auto &s) { s.add(P::Make); }, [](auto &s) { s.add(P::Shot); },
+        [](auto &s) { s.move(P::Shot, 0); }, [](auto &s) { s.move(P::Model, 2); }, [](auto &s) { s.move(P::Shot, 9); },
+        [](auto &s) { s.move(P::Film, 0); }, [](auto &s) { s.remove(P::Make); }, [](auto &s) { s.remove(P::Film); },
+        [](auto &s) { s.move(P::Shot, 0); }, [](auto &s) { s.remove(P::Shot); }, [](auto &s) { s.remove(P::Model); }};
+    for (const auto &edit : edits) {
+        edit(chosen);
+        steps << chosen.value();
+    }
+    check(steps == QStringList({"model", "model+shot", "model+shot+make", "model+shot+make", "shot+model+make", "shot+make+model",
+                                "make+model+shot", "make+model+shot", "model+shot", "model+shot", "shot+model", "model", "none"}),
+          "Settings adds parts, moves them and takes them out: " + joined(steps));
+    QStringList days;
+    for (const QString &style : exportDateStyles())
+        days << dayText(later, style);
+    check(days == QStringList({"20270105", "2027-01-05", "2027_01_05", "270105", "05-01-2027", "05.01.2027", "01-05-2027", "202701"}),
+          "a day as each format writes it: " + joined(days));
+    QStringList dated;
+    With from;
+    for (const char *source : {"20261224 Christmas", "2026-12-24_Christmas", "261224", "20261225 Boxing Day", "202612241"}) {
+        from.source = QString::fromUtf8(source);
+        dated << named("shot+source", from);
+    }
+    With noDay, noSource;
+    noDay.shot = QDate();
+    noSource.source.clear();
+    noSource.style = exportDateStyles()[1];
+    from.source = QStringLiteral("20261224 Christmas");
+    check(dated == QStringList({"20261224 Christmas", "2026-12-24_Christmas", "261224", "20261224 20261225 Boxing Day", "20261224 202612241"})
+              && named("shot+source", noDay) == QStringLiteral("Christmas")
+              && named("shot+source", noSource) == QStringLiteral("2026-12-24") && named("shot", noDay).isEmpty()
+              && named("make+source+shot", from) == QStringLiteral("Nikon 20261224 Christmas"),
+          "a date the folder's name begins with is not said twice, and one not known is left out: " + joined(dated));
+    QStringList monthly;
+    With inMonth, monthFolder;
+    inMonth.style = exportDateStyles().back();
+    for (const char *source : {"Christmas", "202612 Christmas", "20261224 Christmas", "26.12.2026 Christmas", "202611 Autumn"}) {
+        inMonth.source = QString::fromUtf8(source);
+        monthly << named("shot+source", inMonth);
+    }
+    monthFolder.source = QStringLiteral("202612 Christmas");
+    check(monthly == QStringList({"202612 Christmas", "202612 Christmas", "20261224 Christmas", "26.12.2026 Christmas", "202612 202611 Autumn"})
+              && named("shot+source", monthFolder) == QStringLiteral("20261224 202612 Christmas")
+              && named("shot+exported+model", inMonth) == QStringLiteral("202612 202701 Z f"),
+          "by the month alone, which any day of it says, and which says no day: " + joined(monthly));
+    const QString to = QStringLiteral("to"), dayFolder = QStringLiteral("20261224 Christmas");
+    With two, one, untilLater, unknown, in, inOne, byMonth;
+    two.last = in.last = byMonth.last = QDate(2026, 12, 26);
+    one.last = inOne.last = eve;
+    untilLater.last = later;
+    unknown.shot = QDate();
+    in.source = inOne.source = dayFolder;
+    byMonth.style = exportDateStyles().back();
+    With twoTo = two, oneTo = one;
+    twoTo.own = oneTo.own = unknown.own = byMonth.own = to;
+    const QStringList spans{named("shot+last", two), named("shot+name+last+model", twoTo), named("shot+name+last+model", oneTo),
+                            named("name+shot+last", one), named("last+make", two), named("shot+last+source", in),
+                            named("shot+last+source", inOne), named("shot+name+last", byMonth), named("exported+shot+last", untilLater),
+                            named("shot+last+exported", untilLater), named("shot+name+last", unknown)};
+    check(spans == QStringList({"20261224 20261226", "20261224 to 20261226 Z f", "20261224 Z f", "Web 20261224", "20261226 Nikon",
+                                "20261224 20261226 20261224 Christmas", "20261224 Christmas", "202612", "20270105 20261224 20270105",
+                                "20261224 20270105", ""}),
+          "from the first day to the last, said whole, or as one day without the words between: " + joined(spans));
+    // Cameras as they write themselves, the names the Mac gives them too.
+    QStringList cameras;
+    for (const auto &[make, model] : std::vector<std::pair<const char *, const char *>>{
+             {"NIKON CORPORATION", "NIKON Z 7"}, {"Canon", "Canon EOS R5"}, {"SONY", "ILCE-7M4"}, {"FUJIFILM", "X-T5"},
+             {"RICOH IMAGING COMPANY, LTD.  ", "RICOH GR IIIx      "}, {"RICOH IMAGING COMPANY, LTD.", "PENTAX K-3 Mark III"},
+             {"Leica Camera AG", "LEICA M (Typ 240)"}, {"LEICA CAMERA AG", "LEICA Q3"}, {"OM Digital Solutions", "OM-1"},
+             {"OLYMPUS IMAGING CORP.", "E-M5"}, {"Panasonic", "DC-S9"}, {"Apple", "iPhone 17 Pro"}, {"", "Apple iPhone 15 Pro 24mm"},
+             {"", "iPhone 15"}, {"EASTMAN KODAK COMPANY", "KODAK EASYSHARE Z981"}, {"Minolta Co., Ltd.", "DiMAGE 7"},
+             {"Phase One A/S", "IQ4 150MP"}, {"Hasselblad", "X2D 100C"}, {"Acme", "Acme One"}, {"Acme", ""}, {"", "\x01"}}) {
+        const ExportCamera c = ExportCamera::named(QString::fromUtf8(make), QString::fromUtf8(model));
+        cameras << c.brand + QLatin1Char('|') + c.model;
+    }
+    check(cameras == QStringList({"Nikon|Z 7", "Canon|EOS R5", "Sony|ILCE-7M4", "Fujifilm|X-T5", "Ricoh|GR IIIx", "Pentax|K-3 Mark III",
+                                  "Leica|M (Typ 240)", "Leica|Q3", "OM System|OM-1", "Olympus|E-M5", "Panasonic|DC-S9",
+                                  "Apple|iPhone 17 Pro", "Apple|iPhone 15 Pro", "Apple|iPhone 15", "Kodak|EASYSHARE Z981",
+                                  "Minolta|DiMAGE 7", "Phase One|IQ4 150MP", "Hasselblad|X2D 100C", "Acme|One", "Acme|", "|"}),
+          "a camera's brand and model as people name them: " + joined(cameras));
+    // A clip's header: Nikon's own block, and an EXIF block, either byte order.
+    const auto be = [](quint64 n, int length) {
+        QByteArray d;
+        for (int i = length - 1; i >= 0; --i)
+            d.append(char(n >> (i * 8) & 255));
+        return d;
+    };
+    const auto text = [](const char *t, int length) { return QByteArray(t).leftJustified(length, '\0'); };
+    const QByteArray nctg = text("....NCTG", 8) + be(1, 4) + be(2, 2) + be(18, 2) + text("NIKON CORPORATION", 18) + be(2, 4)
+                            + be(2, 2) + be(16, 2) + text("NIKON Z f", 16) + be(3, 4);
+    const auto exif = [&](bool little) {
+        const auto n = [&](quint64 v, int length) {
+            QByteArray d = be(v, length);
+            if (little)
+                std::reverse(d.begin(), d.end());
+            return d;
+        };
+        return text("junk", 5) + text("Exif", 6) + text("Exif", 6) + text(little ? "II" : "MM", 2) + n(42, 2) + n(8, 4) + n(2, 2)
+               + n(271, 2) + n(2, 2) + n(10, 4) + n(38, 4) + n(272, 2) + n(2, 2) + n(7, 4) + n(48, 4) + n(0, 4)
+               + text("Panasonic", 10) + text("DC-S1H", 7);
+    };
+    QStringList read;
+    for (const ExportCamera::Found &found : {ExportCamera::nikon(nctg), ExportCamera::exif(exif(true)), ExportCamera::exif(exif(false))})
+        read << (found ? found->first + QLatin1Char('|') + found->second : QStringLiteral("none"));
+    bool cut = true;
+    for (qsizetype n = 0; n < nctg.size(); ++n) {
+        const ExportCamera::Found found = ExportCamera::nikon(nctg.left(n));
+        cut = cut && (!found || found->first == QStringLiteral("NIKON CORPORATION"));
+    }
+    for (qsizetype n = 0; n < exif(true).size(); ++n)
+        cut = cut && !ExportCamera::exif(exif(true).left(n));
+    check(read == QStringList({"NIKON CORPORATION|NIKON Z f", "Panasonic|DC-S1H", "Panasonic|DC-S1H"}) && cut,
+          "a clip's camera from Nikon's block or an EXIF block, and none from one cut short: " + joined(read));
+    QStringList usable;
+    for (const char *name : {"Web / 2048", " .hidden. ", "a:b\\c*d?e\"f<g>h|i", "Ausfl\xc3\xbcge \xc3\xa9t\xc3\xa9", "Con", "lpt1.old",
+                             "Contax", "..", "  ", ""})
+        usable << usableFolderName(QString::fromUtf8(name));
+    check(usable == QStringList({"Web - 2048", "hidden", "a-b-c-d-e-f-g-h-i", QString::fromUtf8("Ausfl\xc3\xbcge \xc3\xa9t\xc3\xa9"),
+                                 "_Con", "_lpt1.old", "Contax", "", "", ""}),
+          "names as Windows and a Mac can both have them, never a way out of the folder: " + joined(usable));
+
+    QTemporaryDir dir;
+    const QString base = QDir(dir.path()).filePath(QStringLiteral("Exports")), roll = QDir(dir.path()).filePath(QStringLiteral("Roll"));
+    QDir().mkpath(base);
+    QDir().mkpath(roll);
+    const auto own = [](const QString &name) {
+        SubfolderNaming naming;
+        naming.subfolder = {SubfolderPart::Own};
+        naming.own = name;
+        return naming;
+    };
+    const ExportStart made(own(QStringLiteral("Web")), base), found(own(QStringLiteral("Web")), base);
+    const bool there = QFileInfo(made.made()).isDir() && found.folder() == made.folder() && found.made().isEmpty();
+    // a program's own folder is one Windows does not let go of
+    const QString before = QDir::currentPath();
+    QDir::setCurrent(made.folder());
+    found.tidy();
+    const bool notItsOwn = QFileInfo(made.folder()).isDir();
+    made.tidy();
+    QDir::setCurrent(before);
+    check(there && notItsOwn && !QFileInfo::exists(made.folder()), "made for one export, there for the next, gone again if empty");
+    const ExportStart stays(own(QStringLiteral("Web")), base);
+    QFile print(QDir(stays.folder()).filePath(QStringLiteral("print.jpg")));
+    check(print.open(QIODevice::WriteOnly) && print.write("print") == 5, "a print in it");
+    print.close();
+    stays.tidy();
+    check(QFileInfo(print.fileName()).size() == 5, "with anything in it, it stays");
+    SubfolderNaming source;
+    source.subfolder = {SubfolderPart::Source, SubfolderPart::Model};
+    source.source = roll;
+    const ExportStart same(source, roll), sorting = ExportStart::sorting(source, roll);
+    const ExportStart blocked(own(QStringLiteral("print.jpg")), stays.folder());
+    const ExportStart nowhere(own(QStringLiteral("Web")), QDir(dir.path()).filePath(QStringLiteral("gone")));
+    check(same.folder() == roll && same.made().isEmpty() && sorting.folderIn(roll, {}, {}) == roll
+              && sorting.folderIn(roll, {}, {QStringLiteral("Nikon"), QStringLiteral("Z f")}) == QDir(roll).filePath(QStringLiteral("Roll Z f"))
+              && blocked.folder() == stays.folder() && blocked.made().isEmpty()
+              && nowhere.made().isEmpty() && !QFileInfo::exists(nowhere.folder()),
+          "none of the source folder's name in that folder, nor where it cannot be made");
+}
+
 // What an exported picture's comment and a clip's description say (tests/app's
 // export checks): "Edited with FLX Film Lab." and the film profile, its
 // camera filter and the paper; a slide seen as one and an instant print name
@@ -377,6 +600,125 @@ void nameChecks()
     e.processingTemperature = 35.0;
     check(joined(recipeChangeNames(d, e, Vocabulary::Photographic, false)) == "Processing Temperature",
           "the processing temperature");
+    LocalMask card;
+    card.id = "M";
+    card.points = {{0.35, 0.35}, {0.65, 0.35}, {0.65, 0.65}, {0.35, 0.65}};
+    Recipe f = e;
+    f.masks.push_back(card);
+    Recipe more = f, moved = f, whole = f, exposed = f, oval2 = f;
+    for (PointD &p : whole.masks[0].points)
+        p.y += 0.1;
+    more.masks[0].points.insert(more.masks[0].points.begin() + 1, PointD{0.5, 0.2});
+    moved.masks[0].points[2].x = 0.7;
+    exposed.masks[0].stops = 1;
+    oval2.masks[0].shape = MaskShape::Oval;
+    Recipe oval3 = oval2;
+    oval3.masks[0].points[0].x = 0.4;
+    const auto name = [](const Recipe &x, const Recipe &y) { return joined(recipeChangeNames(x, y, Vocabulary::Photographic, false)); };
+    check(name(e, f) == "Add Mask" && name(f, more) == "Add Point" && name(more, f) == "Delete Point"
+              && name(f, moved) == "Move Point" && name(f, whole) == "Move Mask" && name(f, exposed) == "Mask" && name(oval2, oval3) == "Mask",
+          "a polygon's points added, moved and deleted, all of it moved, its exposure and an oval's points as before");
+}
+
+// A polygon mask, as the Mac's tests/checks has it: the edge the canvas draws,
+// in the frame's own coordinates, is the one the mask fills in the map's; and
+// the points offered on it.
+void polygonChecks()
+{
+    std::printf("a polygon mask: its edge as drawn, and points added on it\n");
+    const std::vector<std::vector<PointD>> shapes = {
+        {{0.35, 0.35}, {0.65, 0.35}, {0.65, 0.65}, {0.35, 0.65}},
+        {{0.2, 0.7}, {0.5, 0.1}, {0.9, 0.6}},
+        {{0.1, 0.2}, {0.4, 0.35}, {0.7, 0.1}, {0.9, 0.5}, {0.6, 0.55}, {0.75, 0.9}, {0.4, 0.7}, {0.15, 0.85}, {0.3, 0.5}},
+    };
+    const int w = 600, h = 400;
+    const auto covered = [&](const std::vector<PointD> &points) {
+        LocalMask mask;
+        mask.points = points;
+        mask.feather = 0;
+        return maskraster::coverage(mask, w, h);
+    };
+    const auto inside = [](const std::vector<PointD> &edge, double x, double y) {
+        bool in = false;
+        for (size_t i = 0, j = edge.size() - 1; i < edge.size(); j = i++)
+            if ((edge[i].y > y) != (edge[j].y > y)
+                && x < edge[j].x + (y - edge[j].y) / (edge[i].y - edge[j].y) * (edge[i].x - edge[j].x))
+                in = !in;
+        return in;
+    };
+    const auto changed = [](const std::vector<float> &a, const std::vector<float> &b) {
+        size_t n = 0;
+        for (size_t i = 0; i < a.size(); ++i)
+            n += a[i] != b[i];
+        return double(n);
+    };
+    size_t off = 0, all = 0;
+    bool through = true, middles = true, less = true;
+    double most = 0, mostStraight = 0;
+    for (const std::vector<PointD> &points : shapes) {
+        const std::vector<PointD> edge = maskraster::polygonOutline(points);
+        for (size_t i = 0; i < points.size(); ++i)
+            through = through && edge[i * maskraster::kSamplesPerSegment] == points[i];
+        const std::vector<float> alpha = covered(points);
+        double area = 0;
+        for (int y = 0; y < h; ++y)
+            for (int x = 0; x < w; ++x, ++all) {
+                const bool filled = alpha[size_t(y) * w + x] > 0.5f;
+                area += filled;
+                off += filled != inside(edge, (x + 0.5) / w, (y + 0.5) / h);
+            }
+        const std::vector<PointD> offered = maskraster::polygonMiddles(points);
+        middles = middles && offered.size() == points.size();
+        for (size_t i = 0; middles && i < points.size(); ++i) {
+            const PointD a = points[i], b = points[(i + 1) % points.size()];
+            const auto change = [&](PointD added) {
+                std::vector<PointD> more = points;
+                more.insert(more.begin() + std::ptrdiff_t(i) + 1, added);
+                return changed(alpha, covered(more)) / area;
+            };
+            const double onEdge = change(offered[i]), onLine = change({(a.x + b.x) / 2, (a.y + b.y) / 2});
+            less = less && onEdge < onLine;
+            most = std::max(most, onEdge);
+            mostStraight = std::max(mostStraight, onLine);
+        }
+    }
+    char text[200];
+    std::snprintf(text, sizeof text, "the line on the canvas goes through every point and is the mask's own edge: %zu of %zu pixels on its other side", off, all);
+    check(through && double(off) / double(all) < 0.0005, text);
+    std::snprintf(text, sizeof text, "a point added on it changes at most %.1f %% of the mask, on a straight line %.1f %%", most * 100, mostStraight * 100);
+    check(middles && less, text);
+    const PointD top = maskraster::polygonMiddles(shapes[0])[0];
+    check(std::abs(top.x - 0.5) < 1e-12 && std::abs(top.y - 0.3125) < 1e-12 && maskraster::polygonMiddles({{0, 0}, {1, 1}}).empty(),
+          "offered where the Mac offers it, and none on fewer than three");
+    // its middle, which carries the whole: inside whatever the shape, even one
+    // bent round its centre or crossed over itself, and moving with it exactly
+    std::vector<std::vector<PointD>> odd = shapes;
+    odd.push_back({{0.2, 0.2}, {0.8, 0.2}, {0.8, 0.3}, {0.3, 0.32}, {0.3, 0.68}, {0.8, 0.7}, {0.8, 0.8}, {0.2, 0.8}});
+    odd.push_back({{0.2, 0.2}, {0.8, 0.8}, {0.8, 0.2}, {0.2, 0.8}});
+    bool held = true;
+    for (const std::vector<PointD> &points : odd) {
+        const PointD middle = maskraster::polygonCentre(points);
+        std::vector<PointD> there = points;
+        for (PointD &p : there)
+            p = {p.x + 0.125, p.y - 0.25};
+        const PointD after = maskraster::polygonCentre(there);
+        held = held && inside(maskraster::polygonOutline(points), middle.x, middle.y)
+            && std::abs(after.x - middle.x - 0.125) < 1e-9 && std::abs(after.y - middle.y + 0.25) < 1e-9;
+    }
+    const PointD square = maskraster::polygonCentre(shapes[0]);
+    check(held && std::hypot(square.x - 0.5, square.y - 0.5) < 1e-9, "its middle is inside it, whatever the shape, and moves with it");
+    // kept and read as before: any number of points is what a mask always held
+    LocalMask many;
+    many.id = "9B2F7C2E-0B1D-4C39-8C2B-6B7F0E1A2D3C";
+    many.points = shapes[2];
+    Recipe r;
+    r.masks.push_back(many);
+    const Recipe back = recipeFromJson(recipeToJson(r));
+    LocalMask three = many, oval = many;
+    three.points = shapes[1];
+    oval.shape = MaskShape::Oval;
+    check(back.masks == r.masks && many.canLosePoint() && !three.canLosePoint() && !oval.canLosePoint(),
+          "nine points are saved and read back; points go down to three, and an oval's stay");
 }
 
 // A clip export's compression, as tests/motion checks the Mac's: ProRes's
@@ -497,6 +839,55 @@ void compressionChecks()
     check(motionChangeName(a, b, false) == "Grain", "switching grain on is the undo step Grain");
 }
 
+// How far an export is and how long it takes, in words, how it ended, what
+// quitting asks, and the crop menu's 1:1 (tests/app's of the same).
+void exportChecks()
+{
+    std::printf("how long an export takes\n");
+    ExportProgress e{0, 250, QStringLiteral("A"), QStringLiteral("/out"), {}, 1000000};
+    check(e.fraction() == 0 && e.timeLeft(0, 1010000).isEmpty(), "not guessed before the first is done");
+    e.done = 86;
+    check(std::abs(e.fraction() - 0.344) < 1e-9 && e.timeLeft(0, 1000000 + 86 * 5000) == QStringLiteral("About 14 min left"),
+          "86 of 250 at 5 s each: " + e.timeLeft(0, 1430000).toStdString());
+    e.done = 249;
+    check(e.timeLeft(0, 1000000 + 249 * 5000) == QStringLiteral("Less than a minute left"), "the last one: less than a minute");
+    const ExportProgress clips{1, 3, QStringLiteral("B"), QStringLiteral("/out"), {100, 300, 600}, 0};
+    check(std::abs(clips.fraction(0.5) - 0.25) < 1e-9 && clips.timeLeft(0.5, 60000) == QStringLiteral("About 3 min left"),
+          "clips weighed by their size");
+    QStringList words;
+    for (double s : {59.0, 60.0, 61.0, 5400.0, 5401.0, 7200.0, 8000.0})
+        words << ExportProgress::words(s);
+    check(words == QStringList({"Less than a minute left", "About 1 min left", "About 2 min left", "About 90 min left",
+                                "About 1 h 35 min left", "About 2 h left", "About 2 h 15 min left"}),
+          "in words: " + words.join(", ").toStdString());
+    const QString print = QStringLiteral("print"), out = QStringLiteral("/out");
+    check(ExportResult::batch(3, 3, print, false, out, {}).title == QStringLiteral("Exported 3 prints")
+              && ExportResult::batch(1, 1, print, false, out, {}).title == QStringLiteral("Exported 1 print")
+              && ExportResult::batch(1, 3, print, true, out, {}).title == QStringLiteral("Export stopped after 1 of 3")
+              && ExportResult::batch(3, 3, print, false, out, {"a", "b"}).title == QStringLiteral("Exported 1 of 3 prints"),
+          "how it ended");
+    const auto both = quitQuestion(e, clips, false), one = quitQuestion(std::nullopt, std::nullopt, true);
+    check(!quitQuestion(std::nullopt, std::nullopt, false) && one && one->first == QStringLiteral("A clip is still being exported.")
+              && both && both->first == QStringLiteral("Pictures and clips are still being exported.")
+              && both->second.contains(QStringLiteral("249 of 250 are done")) && both->second.contains(QStringLiteral("1 of 3 are done")),
+          "quitting asks about what would be lost, and with nothing under way not at all");
+
+    std::printf("1:1 in the crop menu\n");
+    FrameGeometry g;
+    g.aspect = CropAspect::Custom;
+    g.customWidth = g.customHeight = 1;
+    const auto name = [&](bool typing) { return cropChoices()[size_t(cropChoice(g, typing))].name; };
+    check(name(false) == QStringLiteral("1:1") && name(true) == QStringLiteral("Custom"),
+          "Custom of 1 to 1 is 1:1, and Custom while its sides are typed");
+    g.customWidth = 7;
+    bool all = name(false) == QStringLiteral("Custom") && cropChoices().size() == cropAspects().size() + 1;
+    for (CropAspect a : cropAspects()) {
+        g.aspect = a;
+        all &= cropChoices()[size_t(cropChoice(g, false))].aspect == a;
+    }
+    check(all, "every other proportion is in the menu as itself");
+}
+
 // The Edit menu's undo and redo (app/EditHistory.h), as tests/app checks the
 // Mac's: one step per gesture, a double-click reset joined to its clicks, two
 // key presses two steps, named steps, and a crop's rewind.
@@ -570,6 +961,10 @@ void undoChecks()
     spin(150);
     check(names() == "Exposure,Grain,Grain,Exposure" && h.stacks().undo.back().before.exposure == 3,
           "a double-click reset is one step with its clicks: " + names());
+    using H = EditHistory<State>;
+    check(H::standsAlone("Add Point") && H::standsAlone("Move Point") && H::standsAlone("Delete Mask")
+              && !H::standsAlone("Exposure") && !H::standsAlone("Mask"),
+          "what is added, deleted or moved never joins the one before it");
 
     h.named("Reset Grain", [&] { change(&State::grain, 0); });
     check(h.undoName() == "Reset Grain", "a reset is a step of its own, by its name");
@@ -637,19 +1032,19 @@ void duplicateChecks()
     QDir().mkpath(folder);
     const QString file = QDir(folder).filePath(QStringLiteral("A.NEF"));
     QFile raw(file);
-    raw.open(QIODevice::WriteOnly);
+    (void)raw.open(QIODevice::WriteOnly);
     raw.write(QByteArray(100, 'x'));
     raw.close();
     // the Mac's own sidecar as duplicate 2's, and a deleted duplicate 3 as the Mac writes it
     QFile::copy(fixtures + QStringLiteral("/mac-picture.NEF.flx"), QDir(folder).filePath(QStringLiteral("A.NEF.2.flx")));
     QFile mac(fixtures + QStringLiteral("/mac-picture.NEF.flx"));
-    mac.open(QIODevice::ReadOnly);
+    (void)mac.open(QIODevice::ReadOnly);
     QJsonObject deleted = QJsonDocument::fromJson(mac.readAll()).object();
     deleted.insert(QStringLiteral("removed"), true);
     deleted.remove(QStringLiteral("edits"));
     deleted.remove(QStringLiteral("flag"));
     QFile three(QDir(folder).filePath(QStringLiteral("A.NEF.3.flx")));
-    three.open(QIODevice::WriteOnly);
+    (void)three.open(QIODevice::WriteOnly);
     three.write(QJsonDocument(deleted).toJson());
     three.close();
     const QString canonicalFile = QFileInfo(file).canonicalFilePath();
@@ -674,7 +1069,7 @@ void duplicateChecks()
     appSettings().setValue(ImageLibrary::sidecarsKey, false);
     const auto four = ImageLibrary::readSidecar(QDir(folder).filePath(QStringLiteral("A.NEF.4.flx")));
     QFile written(QDir(folder).filePath(QStringLiteral("A.NEF.2.flx")));
-    written.open(QIODevice::ReadOnly);
+    (void)written.open(QIODevice::ReadOnly);
     const QJsonObject removed = QJsonDocument::fromJson(written.readAll()).object();
     check(four && four->flag == Flag::Reject && removed.value(QStringLiteral("removed")).toBool()
               && !removed.contains(QStringLiteral("edits")) && !QFileInfo::exists(QDir(folder).filePath(QStringLiteral("A.NEF#4.flx"))),
@@ -1047,6 +1442,161 @@ void decoderDetailChecks()
     }
 }
 
+// A border round the print, to the Mac checks' own layouts and colours
+// (tests/checks): its canvas, what each output space makes of its colour, and
+// the settings it is kept in. The files themselves are the self-test's.
+void borderChecks()
+{
+    std::printf("a border round the print: its canvas, its colour and its settings\n");
+    const double low = PrintBorder::kNarrowest * 100, high = PrintBorder::kWidest * 100;
+    bool every = finerlow::value(-1, low, high, 1) == 0 && finerlow::value(2, low, high, 1) == 50;
+    for (int i = 0; i <= 500; ++i)
+        every = every && finerlow::value(finerlow::place(i / 10.0, low, high), low, high, 1) == i / 10.0;
+    check(every, "every width in tenths of a percent has its place on the slider");
+    check(std::abs(finerlow::place(1, low, high) - 0.1414) < 0.001 && finerlow::place(5, low, high) < 0.32,
+          "the first percent has 14 % of its way, as on the Mac");
+    using L = PrintBorder::Layout;
+    using Sides = std::optional<PrintBorder::Proportion>;
+    const auto border = [](Sides sides, double width) {
+        PrintBorder b;
+        b.canvas = sides;
+        b.width = width;
+        return b;
+    };
+    struct Case {
+        const char *name;
+        PrintBorder border;
+        int w, h, longEdge;
+        L want;
+    };
+    const Sides even, square = PrintBorder::Proportion{1, 1};
+    const Case cases[] = {
+        {"even", border(even, 0.05), 6000, 4000, 0, {6400, 4400, 6000, 4000, 200, 200}},
+        {"even, upright", border(even, 0.05), 4000, 6000, 0, {4400, 6400, 4000, 6000, 200, 200}},
+        {"square, no width", border(square, 0), 6000, 4000, 0, {6000, 6000, 6000, 4000, 0, 1000}},
+        {"4:5", border(PrintBorder::Proportion{4, 5}, 0.05), 6000, 4000, 0, {6400, 8000, 6000, 4000, 200, 2000}},
+        {"16:9 of an upright", border(PrintBorder::Proportion{16, 9}, 0.1), 4000, 6000, 0, {12089, 6800, 4000, 6000, 4044, 400}},
+        {"none at all", border(even, 0), 6000, 4000, 0, {6000, 4000, 6000, 4000, 0, 0}},
+        {"even at 2200 px", border(even, 0.05), 6000, 4000, 2200, {2200, 1513, 2062, 1375, 69, 69}},
+        {"square at 1000 px", border(square, 0), 6000, 4000, 1000, {1000, 1000, 1000, 667, 0, 166}},
+        {"a long edge it is under", border(square, 0.05), 600, 400, 4000, {640, 640, 600, 400, 20, 120}},
+    };
+    std::string wrong;
+    for (const Case &c : cases) {
+        const L got = c.border.layout(c.w, c.h, c.longEdge);
+        if (!(got == c.want))
+            wrong += std::string(" ") + c.name + ": " + std::to_string(got.width) + "x" + std::to_string(got.height)
+                     + " holding " + std::to_string(got.pictureWidth) + "x" + std::to_string(got.pictureHeight);
+    }
+    check(wrong.empty(), "the canvas in whole pixels, its long edge the file's, a picture never enlarged" + wrong);
+
+    int tried = 0, off = 0;
+    std::string first;
+    for (const Sides &sides : {even, square, Sides({4, 5}), Sides({5, 4}), Sides({2, 3}), Sides({3, 2}), Sides({9, 16}),
+                               Sides({16, 9}), Sides({7, 5})})
+        for (const double width : {0.0, 0.013, 0.05, 0.31, 0.5})
+            for (const auto &[w, h] : {std::pair(8256, 5504), {4024, 6048}, {2731, 2731}, {6048, 2233}, {601, 401}})
+                for (const int longEdge : {0, 2048, 333}) {
+                    const PrintBorder b = border(sides, width);
+                    const L l = b.layout(w, h, longEdge);
+                    ++tried;
+                    const int left = l.x, right = l.width - l.x - l.pictureWidth;
+                    const int top = l.y, bottom = l.height - l.y - l.pictureHeight;
+                    const int least = std::min({left, right, top, bottom});
+                    // from the longer side, which rounding to a pixel moves least
+                    const double scale = w >= h ? double(l.pictureWidth) / w : double(l.pictureHeight) / h;
+                    bool good = least >= 0 && std::abs(left - right) <= 1 && std::abs(top - bottom) <= 1
+                        && std::abs(least - width * std::min(w, h) * scale) <= 1.5
+                        && std::abs(l.pictureHeight - h * scale) <= 1 && std::abs(l.pictureWidth - w * scale) <= 1
+                        && scale <= 1 && (longEdge == 0 || std::max(l.width, l.height) <= longEdge);
+                    if (sides) {
+                        const double ratio = sides->width / sides->height;
+                        good = good && std::abs(l.width - l.height * ratio) <= std::max(1.0, ratio) / 2 + 0.5;
+                    } else {
+                        good = good && left == right && top == bottom && left == top;
+                    }
+                    // the canvas drawn on screen is the same shape
+                    const auto [cw, ch] = b.canvasOf(w, h);
+                    good = good && std::abs(cw / ch / (double(l.width) / l.height) - 1)
+                                       < 2.0 / std::min(l.width, l.height) + 2e-3;
+                    if (!good && ++off == 1)
+                        first = ", the first " + std::to_string(l.width) + "x" + std::to_string(l.height);
+                }
+    check(off == 0, std::to_string(tried) + " canvases hold their proportion and the border its width"
+                        + (off ? ": " + std::to_string(off) + " do not" + first : ""));
+    const L huge = border(PrintBorder::Proportion{1, 40}, 0.5).layout(11648, 8736);
+    check(huge.height <= 65500 && double(huge.width) * huge.height <= 6e8,
+          "never larger than a file can be: " + std::to_string(huge.width) + "x" + std::to_string(huge.height));
+
+    // what the Mac's makes of them, through ColorSync
+    struct Made {
+        PrintBorder::Colour colour;
+        const char *space;
+        double rgb[3];
+    };
+    const PrintBorder::Colour red{200.0 / 255, 40.0 / 255, 30.0 / 255}, blue{0.02, 0.5, 0.97}, beyond{1.1, -0.1, 0.4};
+    const Made made[] = {
+        {red, "sRGB", {0.784314, 0.156863, 0.117647}},          {red, "Display P3", {0.721207, 0.220056, 0.164966}},
+        {red, "ITU-R BT.2020", {0.642096, 0.270754, 0.163933}}, {red, "ProPhoto RGB", {0.525939, 0.238424, 0.124388}},
+        {blue, "Display P3", {0.218875, 0.492284, 0.938213}},   {blue, "ITU-R BT.2020", {0.368546, 0.492892, 0.933129}},
+        {blue, "ProPhoto RGB", {0.411944, 0.423950, 0.903346}}, {beyond, "sRGB", {1, 0, 0.4}},
+        {beyond, "Display P3", {1, 0.195079, 0.412059}},        {beyond, "ITU-R BT.2020", {0.897331, 0.309828, 0.407909}},
+        {beyond, "ProPhoto RGB", {0.802626, 0.303982, 0.328437}},
+    };
+    double worst = 0;
+    std::string where;
+    PrintBorder b;
+    for (const Made &m : made) {
+        b.colour = m.colour;
+        const auto c = b.components(m.space);
+        for (size_t i = 0; i < 3; ++i)
+            if (const double d = std::abs(c[i] - m.rgb[i]); d > worst) {
+                worst = d;
+                where = m.space;
+            }
+    }
+    char line[160];
+    std::snprintf(line, sizeof line, "a colour in every output space as the Mac's, off by %.5f at most (%s)", worst, where.c_str());
+    check(worst < 1e-3, line);
+    bool exact = true;
+    for (const char *space : {"sRGB", "Display P3", "ITU-R BT.2020", "ProPhoto RGB"})
+        for (const double v : {0.0, 1.0}) {
+            b.colour = {v, v, v};
+            exact = exact && b.components(space) == std::array<double, 3>{v, v, v};
+        }
+    check(exact, "white and black exactly, in each");
+
+    // the settings: as the Mac writes them, before there were borders, damaged
+    const auto parsed = [](const char *text) {
+        return printBorderFromJson(QJsonDocument::fromJson(QByteArray(text)).object());
+    };
+    PrintBorder macs = border(PrintBorder::Proportion{7, 5}, 0.123);
+    macs.colour = {0.8, 0.2, 0.1};
+    const char *text = R"({"canvas":{"height":5,"width":7},"colour":{"blue":0.1,"green":0.2,"red":0.8},"enabled":true,"width":0.123})";
+    check(parsed(text) == macs && QJsonDocument(printBorderToJson(macs)).toJson(QJsonDocument::Compact) == text,
+          "read and written as the Mac writes one");
+    const Recipe before;
+    Recipe framed = before;
+    framed.border = macs;
+    check(!recipeToJson(before).contains("border") && recipeFromJson(recipeToJson(framed)) == framed
+              && parsed(R"({"later":[1,2],"width":0.2})") == border(even, 0.2),
+          "a recipe without one says nothing of borders, one with it comes back whole, and what is missing is as it starts");
+    check(border(PrintBorder::Proportion{-3, 0}, std::nan("")).layout(600, 400) == border(even, 0.05).layout(600, 400),
+          "impossible sides and widths are the standard border");
+    check(framed.withoutBorder() == before && LookBaker::perPixel(framed) == LookBaker::perPixel(before),
+          "no LUT takes one along");
+    check(joined(recipeChangeNames(before, framed, Vocabulary::Photographic, false)) == "Border", "undone as Border");
+
+    std::string menu;
+    for (const BorderCanvas &c : borderCanvases())
+        menu += (menu.empty() ? "" : ", ") + c.name.toStdString();
+    const auto named = [](const PrintBorder &of, bool typing) { return borderCanvases()[size_t(borderCanvas(of, typing))].name; };
+    check(menu == "Even all round, 1:1, 4:5, 5:4, 2:3, 3:2, 9:16, 16:9, Custom" && named(border(even, 0), false) == "Even all round"
+              && named(border(PrintBorder::Proportion{4, 5}, 0), false) == "4:5"
+              && named(border(PrintBorder::Proportion{4, 5}, 0), true) == "Custom" && named(macs, false) == "Custom",
+          "the canvas menu: " + menu);
+}
+
 int main(int argc, char **argv)
 {
     QCoreApplication app(argc, argv);
@@ -1174,13 +1724,17 @@ int main(int argc, char **argv)
         colourFilterChecks(packs);
         instantChecks(packs);
         commentChecks(packs);
+        subfolderChecks();
         ovalChecks(packs);
         nameChecks();
+        polygonChecks();
         compressionChecks();
         undoChecks();
+        exportChecks();
         libraryChecks();
         duplicateChecks();
         resamplerChecks();
+        borderChecks();
         decoderDetailChecks();
     } catch (const std::exception &e) {
         std::fprintf(stderr, "flxport-checks: %s\n", e.what());

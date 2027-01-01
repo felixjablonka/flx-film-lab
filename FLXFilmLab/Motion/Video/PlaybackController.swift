@@ -65,6 +65,19 @@ final class PlaybackController: ObservableObject {
         time = 0
     }
 
+    /// No clip: the player lets go of the last one's file.
+    func unload() {
+        pause()
+        statusObservation = nil
+        output = nil
+        info = nil
+        seekTarget = nil
+        player.replaceCurrentItem(with: nil)
+        duration = 0
+        frameRate = 0
+        time = 0
+    }
+
     /// From the display link: hand on the frame due at `hostTime`, if it is new.
     func tick(hostTime: CFTimeInterval) {
         guard let output, let info else { return }

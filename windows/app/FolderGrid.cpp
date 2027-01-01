@@ -1,4 +1,5 @@
 #include "FolderGrid.h"
+#include "PlaceList.h"
 
 #include "AppSettings.h"
 #include "Duplicates.h"
@@ -20,6 +21,7 @@
 #include <QPainterPath>
 #include <QProcess>
 #include <QPushButton>
+#include <QScrollBar>
 #include <QSlider>
 #include <QStyledItemDelegate>
 #include <QUrl>
@@ -199,7 +201,7 @@ private:
 
 // The grid itself: P, X and U flag; Return and Space open; Esc closes; the
 // cells' buttons flag their picture, or the selection it is in.
-class GridList : public QListView
+class GridList : public PlaceList
 {
 public:
     std::function<void(std::optional<ImageLibrary::Flag>)> flag;
@@ -207,7 +209,9 @@ public:
     std::function<void(const QString &)> open;
     std::function<void()> close;
 
-    explicit GridList(QWidget *parent = nullptr) : QListView(parent)
+    std::function<QString()> cursor;
+
+    explicit GridList(QWidget *parent = nullptr) : PlaceList(parent)
     {
         setViewMode(QListView::IconMode);
         setMovement(QListView::Static);
@@ -235,7 +239,7 @@ public:
 protected:
     void keyPressEvent(QKeyEvent *event) override
     {
-        const QString path = currentIndex().data(Qt::UserRole).toString();
+        const QString path = cursor();
         switch (event->key()) {
         case Qt::Key_P:
         case Qt::Key_X:
@@ -341,6 +345,13 @@ FolderGrid::FolderGrid(FolderBrowser &browser, QWidget *parent) : QWidget(parent
     };
     m_list->open = [this](const QString &path) { emit openRequested(path); };
     m_list->close = [this] { emit closeRequested(); };
+    m_list->cursor = [this] { return cursor(); };
+    m_list->fromLeftOut = [this](int offset) -> std::optional<QModelIndex> {
+        const auto to = m_leftOut.isEmpty() ? std::nullopt : m_browser.place(m_leftOut, offset);
+        if (!to)
+            return std::nullopt;
+        return m_model->index(std::clamp(*to, 0, m_model->rowCount() - 1));
+    };
 
     connect(m_list->selectionModel(), &QItemSelectionModel::selectionChanged, this, [this] { selectionMoved(); });
     connect(m_list, &QListView::customContextMenuRequested, this, &FolderGrid::contextMenu);
@@ -382,6 +393,19 @@ QWidget *FolderGrid::buildHead()
     secondary.setColor(QPalette::WindowText, theme::secondary());
     m_summary->setPalette(secondary);
     row->addWidget(m_summary);
+    m_deleteRejected = new QPushButton(icons::icon(icons::Icon::Bin), QStringLiteral("Delete Rejected…"));
+    m_deleteRejected->setObjectName(QStringLiteral("deleteRejected"));
+    // always laid out, seen only with rejects: the grid stays where it is at
+    // the first X
+    QSizePolicy kept = m_deleteRejected->sizePolicy();
+    kept.setRetainSizeWhenHidden(true);
+    m_deleteRejected->setSizePolicy(kept);
+    connect(m_deleteRejected, &QPushButton::clicked, this, [this] {
+        emit deleteRejectedRequested();
+        // the keys go on flagging
+        m_list->setFocus();
+    });
+    row->addWidget(m_deleteRejected);
     row->addStretch(1);
     m_filter = new Segmented({QStringLiteral("All"), QStringLiteral("Picks"), QStringLiteral("No Rejects")});
     m_filter->setHelp(QStringLiteral("All the %1s, only the picks, or all but the rejects.").arg(m_browser.noun()));
@@ -416,7 +440,8 @@ QListView *FolderGrid::list() const
 
 QString FolderGrid::cursor() const
 {
-    return m_list->currentIndex().data(Qt::UserRole).toString();
+    const QModelIndex index = m_list->currentIndex();
+    return index.isValid() ? index.data(Qt::UserRole).toString() : m_leftOut;
 }
 
 void FolderGrid::setCellSize(int points)
@@ -427,27 +452,65 @@ void FolderGrid::setCellSize(int points)
 
 void FolderGrid::listChanged()
 {
+    const QString was = cursor();
+    std::vector<QString> before;
+    for (int row = 0; row < m_model->rowCount(); ++row)
+        before.push_back(m_model->path(row));
+    const int scrolled = m_list->verticalScrollBar()->value();
     m_model->reload();
     m_delegate->forgetRequests();
     stateChanged();
     showSelection();
+    stayInPlace(was, before);
+    if (!m_leftOut.isEmpty()) {
+        m_list->doItemsLayout();
+        m_list->verticalScrollBar()->setValue(scrolled);
+    }
+}
+
+void FolderGrid::stayInPlace(const QString &was, const std::vector<QString> &before)
+{
+    m_leftOut.clear();
+    if (was.isEmpty() || !isVisible())
+        return;
+    QString now = m_model->rowOf(was) >= 0 ? was : QString();
+    const auto &items = m_browser.items();
+    if (now.isEmpty()) {
+        if (std::any_of(items.begin(), items.end(), [&](const FolderBrowser::Item &i) { return i.path == was; })) {
+            m_leftOut = was;
+            return;
+        }
+        const auto listed = [this](const QString &path) { return m_model->rowOf(path) >= 0; };
+        const auto at = std::find(before.begin(), before.end(), was);
+        if (const auto next = std::find_if(at, before.end(), listed); next != before.end())
+            now = *next;
+        else if (const auto last = std::find_if(std::make_reverse_iterator(at), before.rend(), listed);
+                 last != before.rend())
+            now = *last;
+        else if (listed(m_browser.current()))
+            now = m_browser.current();
+        else
+            now = m_model->path(0);
+        if (now.isEmpty())
+            return;
+        if (!m_browser.selection().count(now))
+            m_browser.setSelection({now});
+    }
+    const QModelIndex index = m_model->index(m_model->rowOf(now));
+    m_list->selectionModel()->setCurrentIndex(index, QItemSelectionModel::NoUpdate);
+    m_list->scrollTo(index);
 }
 
 void FolderGrid::stateChanged()
 {
     m_folderName->setText(QFileInfo(m_browser.folder()).fileName());
-    const size_t shown = m_browser.shown().size(), all = m_browser.items().size();
-    int picks = 0, rejects = 0;
-    for (const auto &[path, flag] : m_browser.flags())
-        (flag == ImageLibrary::Flag::Pick ? picks : rejects)++;
+    m_summary->setText(m_browser.summary());
+    const int rejects = m_browser.deleting() > 0 ? 0 : m_browser.rejects();
     const QString noun = m_browser.noun();
-    QStringList parts{shown == all ? QStringLiteral("%1 %2%3").arg(all).arg(noun).arg(all == 1 ? "" : "s")
-                                   : QStringLiteral("%1 of %2").arg(shown).arg(all)};
-    if (picks)
-        parts << QStringLiteral("%1 picked").arg(picks);
-    if (rejects)
-        parts << QStringLiteral("%1 rejected").arg(rejects);
-    m_summary->setText(parts.join(QStringLiteral(" · ")));
+    m_deleteRejected->setVisible(rejects > 0);
+    m_deleteRejected->setToolTip(QStringLiteral("Move the %1 of this folder to the Recycle Bin. It asks first.")
+                                     .arg(rejects == 1 ? QStringLiteral("rejected ") + noun
+                                                       : QStringLiteral("%1 rejected %2s").arg(rejects).arg(noun)));
     m_filter->setCurrent(m_browser.filter() == FolderBrowser::Filter::Picks            ? 1
                          : m_browser.filter() == FolderBrowser::Filter::WithoutRejects ? 2
                                                                                        : 0);
@@ -475,6 +538,7 @@ void FolderGrid::showEvent(QShowEvent *event)
 {
     QWidget::showEvent(event);
     // the picture on screen, the keys moving from it
+    m_leftOut.clear();
     const QString start = !m_browser.current().isEmpty() ? m_browser.current()
                           : !m_browser.shown().empty()   ? m_browser.shown().front().path
                                                          : QString();

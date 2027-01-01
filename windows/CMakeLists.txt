@@ -1,6 +1,6 @@
 cmake_minimum_required(VERSION 3.21)
 # the Mac release this port matches
-project(flx_film_lab_win VERSION 2.5.1 LANGUAGES CXX)
+project(flx_film_lab_win VERSION 2.6.0 LANGUAGES CXX)
 
 set(CMAKE_CXX_STANDARD 20)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
@@ -19,6 +19,7 @@ set(ENGINE_SOURCES
     engine/FilmRenderer.cpp
     engine/Packs.cpp
     engine/Recipe.cpp
+    engine/PrintBorder.cpp
     engine/PrintCurves.cpp
     engine/FilmMath.cpp
     engine/ToneCurve.cpp
@@ -227,7 +228,9 @@ flx_tool(flxport-export tools/port-export/main.cpp)
 target_sources(flxport-export PRIVATE ${MOTION_SOURCES})
 target_link_libraries(flxport-export PRIVATE flx_ffmpeg)
 # the library's records hold clips' looks too (ImageLibrary), in the Mac's form
-target_sources(flxport-checks PRIVATE app/ImageLibrary.cpp app/AppSettings.cpp engine/RawDetail.cpp engine/NoiseProfiles.cpp
+target_sources(flxport-checks PRIVATE app/ImageLibrary.cpp app/RecycleBin.cpp app/AppSettings.cpp app/ExportCamera.cpp app/ExportSubfolder.cpp
+               app/ExportProgress.cpp
+               engine/RawDetail.cpp engine/NoiseProfiles.cpp
                ${MOTION_SOURCES})
 target_link_libraries(flxport-checks PRIVATE flx_ffmpeg)
 target_compile_definitions(flxport-checks PRIVATE FLX_SOURCE_DIR="${CMAKE_CURRENT_SOURCE_DIR}")
@@ -236,12 +239,17 @@ target_compile_definitions(flxport-checks PRIVATE FLX_SOURCE_DIR="${CMAKE_CURREN
 set(APP_SOURCES
     app/main.cpp
     app/AppSettings.cpp
+    app/ExportCamera.cpp
+    app/ExportSubfolder.cpp
+    app/ExportProgress.cpp
+    app/ExportButton.cpp
     app/Theme.cpp
     app/Vocabulary.cpp
     app/Widgets.cpp
     app/Icons.cpp
     app/CurvesView.cpp
     app/Inspector.cpp
+    app/BorderControls.cpp
     app/Canvas.cpp
     app/MainWindow.cpp
     app/Document.cpp
@@ -257,11 +265,13 @@ set(APP_SOURCES
     app/MotionInspector.cpp
     app/AudioPlayback.cpp
     app/ImageLibrary.cpp
+    app/RecycleBin.cpp
     app/FolderBrowser.cpp
     app/Thumbnails.cpp
     app/FolderSidebar.cpp
     app/FolderGrid.cpp
     app/SettingsDialog.cpp
+    app/SubfolderNameEditor.cpp
     app/UpdateCheck.cpp
     app/SelfTest.cpp
     app/DisplayColour.cpp

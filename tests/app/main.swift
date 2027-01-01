@@ -1,6 +1,7 @@
 import Foundation
 import CoreGraphics
 import ImageIO
+import IOKit.pwr_mgt
 @testable import FLXCore
 
 // Drives DocumentModel the way the app does — open, edit, open another,
@@ -52,6 +53,14 @@ let scratch = FileManager.default.temporaryDirectory.appendingPathComponent("flx
                                defaults: defaults)
     library.saveDelay = .milliseconds(50)
     return library
+}
+
+/// Whether this process keeps the Mac from going to sleep by itself.
+func keepsAwake() -> Bool {
+    var held: Unmanaged<CFDictionary>?
+    guard IOPMCopyAssertionsByProcess(&held) == kIOReturnSuccess,
+          let mine = (held?.takeRetainedValue() as? [Int: [[String: Any]]])?[Int(getpid())] else { return false }
+    return mine.contains { ["PreventUserIdleSystemSleep", "NoIdleSleepAssertion"].contains($0["AssertType"] as? String ?? "") }
 }
 
 func size(_ image: CGImage?) -> String { image.map { "\($0.width)x\($0.height)" } ?? "none" }
@@ -716,7 +725,20 @@ func run() async throws {
     auto.autoExposure = true
     auto.masks = []
     m.recipe = auto
-    m.setCropAspect(.fiveFour)
+    m.setCrop(.square)
+    check(await settle(m) && size(m.displayImage) == "400x400", "1:1 on A's 3:2 frame is \(size(m.displayImage))")
+    check(CropChoice(m.recipe.geometry, typing: false) == .square && CropChoice(m.recipe.geometry, typing: true) == .custom,
+          "the menu shows it as 1:1, and as Custom while its sides are typed")
+    let stored = String(data: try JSONEncoder().encode(m.recipe.geometry), encoding: .utf8) ?? ""
+    check(stored.contains("\"aspect\":\"Custom\""), "stored as versions without it read it: \(stored)")
+    m.setCrop(.custom)
+    m.setCustomAspect(width: 7, height: 5)
+    check(CropChoice(m.recipe.geometry, typing: false) == .custom, "7:5 is Custom")
+    check(CropAspect.allCases.allSatisfy { a in
+        var g = FrameGeometry(); g.aspect = a; g.customWidth = 7
+        return CropChoice(g, typing: false).aspect == a
+    } && CropChoice.allCases.count == CropAspect.allCases.count + 1, "every other proportion is in the menu as itself")
+    m.setCrop(.fiveFour)
     check(await settle(m) && size(m.displayImage) == "500x400", "5:4 on A's 3:2 frame is \(size(m.displayImage))")
     m.swapCropOrientation()
     check(await settle(m) && size(m.displayImage) == "320x400", "stood upright, \(size(m.displayImage))")
@@ -1204,9 +1226,17 @@ func folders() async throws {
     let out = scratch.appendingPathComponent("folders-out")
     try fm.createDirectory(at: out, withIntermediateDirectories: true)
     m4.browser.selection = [movedA, movedC, movedD, g]
+    check(m4.browser.exportTarget(inGrid: false) == .selection(3), "Export in the toolbar would write the three not rejected")
+    let quitting = ExportsUnderWay(stills: m4, motion: ClipModel(library: scratchLibrary()))
+    check(!quitting.any && quitting.question == nil && !keepsAwake(), "nothing under way: quitting asks nothing, the Mac may sleep")
     m4.exportSelected(to: out, format: .jpeg)
     check(m4.browser.batch?.total == 3, "three to print: the reject left out")
+    check(quitting.any && quitting.question?.title == "Pictures are still being exported."
+              && quitting.question?.text.hasPrefix("0 of 3 are done.") == true, "quitting asks meanwhile")
+    check(keepsAwake(), "and the Mac is kept awake")
     check(await waitUntil(timeout: 60) { m4.browser.batch == nil }, "the batch finishes")
+    check(!quitting.any && quitting.question == nil && !keepsAwake(), "after it, neither")
+    check(m4.browser.result == .init(title: "Exported 3 prints", folder: out), "it says how it went: \(m4.browser.result?.title ?? "nothing")")
     let made = ((try? fm.contentsOfDirectory(atPath: out.path)) ?? []).sorted()
     check(made == ["A_FujifilmProvia100F.jpg", "D_KodakTri-X400.jpg", "G_FujifilmProvia100F.jpg"],
           "each with its own film, the one never opened with the look on screen: \(made)")
@@ -1232,6 +1262,63 @@ func folders() async throws {
         smallSizes.append(size(image(outSmall.appendingPathComponent(name))))
     }
     check(!made.isEmpty && smallSizes == wanted && allLong, "each at the long edge, 160 px, in its own shape: \(smallSizes)")
+
+    print("an export stopped, and one that cannot be written")
+    let outStopped = scratch.appendingPathComponent("folders-out-stopped")
+    try fm.createDirectory(at: outStopped, withIntermediateDirectories: true)
+    m4.exportSelected(to: outStopped, format: .jpeg)
+    check(m4.browser.result == nil, "the last one's end is forgotten")
+    while (m4.browser.batch?.done ?? 3) < 1 { await Task.yield() }      // the second is being written
+    quitting.stop()
+    check(await waitUntil(timeout: 60) { !quitting.any }, "stopped as quitting stops it, it ends")
+    let kept = ((try? fm.contentsOfDirectory(atPath: outStopped.path)) ?? []).count
+    check(kept == 2 && m4.browser.result?.title == "Export stopped after 2 of 3" && m4.status == "Export stopped after 2 of 3",
+          "the picture being written finished, and counted: \(kept) there, \(m4.browser.result?.title ?? "nothing")")
+    m4.exportSelected(to: scratch.appendingPathComponent("not-there"), format: .jpeg)
+    check(await waitUntil(timeout: 60) { m4.browser.batch == nil } && m4.browser.result?.title == "Exported 0 of 3 prints"
+              && m4.browser.result?.failures.count == 3, "a folder that is gone: each named with why: \(m4.browser.result?.failures.first ?? "none")")
+
+    print("what Export in the toolbar writes")
+    m4.open(url: movedA)
+    _ = await settle(m4)
+    m4.browser.selection = [movedA]
+    check(m4.browser.exportTarget(inGrid: false) == .onScreen && m4.browser.exportTarget(inGrid: true) == .onScreen,
+          "one selected, on screen: that one")
+    m4.browser.selection = [movedD]
+    check(m4.browser.exportTarget(inGrid: true) == .selection(1), "in the grid, one that is not the one open: the one selected")
+    m4.browser.selection = [movedC]
+    check(m4.browser.exportTarget(inGrid: true) == .selection(0), "a reject there: nothing")
+    m4.browser.selection = [movedA, movedC]
+    check(m4.browser.exportTarget(inGrid: false) == .selection(1), "with a reject beside it: one, as a selection")
+    m4.browser.selection = []
+    check(m4.browser.exportTarget(inGrid: false) == .onScreen, "nothing selected: the one on screen")
+    check(!m4.browser.exportAsks(inGrid: false), "and nothing to ask")
+    m4.browser.selection = [movedA, movedD]
+    check(m4.browser.exportAsks(inGrid: false) && !m4.browser.exportAsks(inGrid: true),
+          "two selected: it asks, those or only the one on screen; not in the grid")
+    m4.browser.selection = [movedA, movedC]
+    check(!m4.browser.exportAsks(inGrid: false), "only the one on screen not rejected: nothing to ask")
+    m4.browser.selection = [movedC, movedD]
+    check(m4.browser.exportAsks(inGrid: false), "another one alone not rejected: it asks")
+    m4.browser.selection = [movedD]
+    check(!m4.browser.exportAsks(inGrid: false), "one selected: nothing to ask")
+
+    print("how long an export takes")
+    var far = FolderBrowser.BatchProgress(done: 0, total: 250, current: "A", folder: out)
+    far.started = 1000
+    check(far.fraction() == 0 && far.timeLeft(now: 1010) == nil, "not guessed before the first is done")
+    far.done = 86
+    check(abs(far.fraction() - 0.344) < 1e-9 && far.timeLeft(now: 1000 + 86 * 5) == "About 14 min left",
+          "86 of 250 at 5 s each: \(far.timeLeft(now: 1430) ?? "nothing")")
+    far.done = 249
+    check(far.timeLeft(now: 1000 + 249 * 5) == "Less than a minute left", "the last one: less than a minute")
+    var clips = FolderBrowser.BatchProgress(done: 1, total: 3, current: "B", folder: out, weights: [100, 300, 600])
+    clips.started = 0
+    check(abs(clips.fraction(part: 0.5) - 0.25) < 1e-9 && clips.timeLeft(part: 0.5, now: 60) == "About 3 min left",
+          "clips weighed by their size: \(clips.fraction(part: 0.5))")
+    let words = [59.0, 60, 61, 5400, 5401, 7200, 8000].map(FolderBrowser.BatchProgress.words)
+    check(words == ["Less than a minute left", "About 1 min left", "About 2 min left", "About 90 min left",
+                    "About 1 h 35 min left", "About 2 h left", "About 2 h 15 min left"], "in words: \(words)")
 
     print("undo histories, the latest pictures'")
     let many = root.appendingPathComponent("Many")
@@ -1452,6 +1539,54 @@ func undoRedo() async throws {
     m.history.redo()
     m.history.redo()
 
+    // A point drawn out of a polygon's edge: added and moved in one drag, one
+    // step; and one taken away again.
+    var card = LocalMask()
+    card.points = [CGPoint(x: 0.3, y: 0.3), CGPoint(x: 0.7, y: 0.3), CGPoint(x: 0.7, y: 0.7), CGPoint(x: 0.3, y: 0.7)]
+    m.recipe.masks.append(card)
+    await stepClosed()
+    mouseDown = true
+    m.recipe.masks[0].points.insert(MaskRasterizer.polygonMiddles(card.points)[1], at: 2)
+    for dx in [0.02, 0.05, 0.1] {
+        await pause(40)
+        m.recipe.masks[0].points[2].x = 0.75 + dx
+    }
+    mouseDown = false
+    await stepClosed()
+    m.recipe.masks[0].points.remove(at: 0)
+    await stepClosed()
+    check(names().suffix(3) == ["Add Mask", "Add Point", "Delete Point"], "a polygon's points: \(names().suffix(3))")
+    m.history.undo()
+    m.history.undo()
+    check(m.recipe.masks.first == card, "each undone by itself")
+    // Two in quick succession, each with the button down: no double-click.
+    let stepsBefore = m.history.stacks.undo.count
+    for i in [1, 3] {
+        mouseDown = true
+        m.recipe.masks[0].points.insert(CGPoint(x: 0.5, y: 0.25 * Double(i)), at: i)
+        mouseDown = false
+        await stepClosed()
+    }
+    for i in [0, 2] {
+        mouseDown = true
+        m.recipe.masks[0].points[i].x += 0.05
+        mouseDown = false
+        await stepClosed()
+    }
+    check(m.history.stacks.undo.count == stepsBefore + 4
+              && names().suffix(4) == ["Add Point", "Add Point", "Move Point", "Move Point"],
+          "two points added and two moved quickly are four steps: \(names().suffix(4))")
+    mouseDown = true
+    let before = m.recipe.masks[0].points
+    for i in m.recipe.masks[0].points.indices { m.recipe.masks[0].points[i].y += 0.1 }
+    mouseDown = false
+    await stepClosed()
+    let allMoved = m.history.undoName
+    m.history.undo()
+    check(allMoved == "Move Mask" && m.recipe.masks[0].points == before, "all of it moved is one step: \(allMoved ?? "-")")
+    m.recipe.masks.removeAll()
+    await stepClosed()
+
     mouseDown = true
     m.recipe.toe = 0.2
     m.history.undo()
@@ -1532,6 +1667,60 @@ func undoRedo() async throws {
     m.history.undo()
     check(await settle(m) && m.recipe.geometry == .identity && size(m.displayImage) == "600x400",
           "and ⌘Z afterwards undoes them: \(size(m.displayImage))")
+
+    print("a border")
+    await stepClosed()
+    let shown = m.displayImage, reading = m.meteredExposureEV, steps = names().count
+    m.recipe.border = PrintBorder(canvas: .init(width: 1, height: 1), width: 0)
+    check(!m.isRendering, "a border prints nothing again")
+    // Its width's slider: every tenth of a percent, the low ones far apart.
+    let widths = PrintBorder.widths.lowerBound * 100...PrintBorder.widths.upperBound * 100
+    let tenths = (0...500).map { Double($0) / 10 }
+    check(tenths.allSatisfy { FinerLow.value(at: FinerLow.place(of: $0, in: widths), in: widths, decimals: 1) == $0 }
+              && FinerLow.value(at: -1, in: widths, decimals: 1) == 0 && FinerLow.value(at: 2, in: widths, decimals: 1) == 50,
+          "every width in tenths of a percent has its place on the slider")
+    let percent = FinerLow.place(of: 1, in: widths)
+    check(abs(percent - 0.1414) < 0.001 && FinerLow.place(of: 5, in: widths) < 0.32,
+          String(format: "the first percent has %.0f %% of its way", percent * 100))
+    await stepClosed()
+    m.recipe.border?.width = 0.05
+    await stepClosed()
+    check(await settle(m) && m.displayImage === shown && m.meteredExposureEV == reading,
+          "the same print on screen, and the meters read the same")
+    check(names().suffix(2) == ["Border", "Border"] && names().count == steps + 2, "each change to it is a step: \(names().suffix(2))")
+    func written(_ longEdge: Int?) async -> String {
+        let url = b.deletingLastPathComponent().appendingPathComponent("bordered-\(longEdge ?? 0).jpg")
+        await m.export(to: url, format: .jpeg, longEdge: longEdge)
+        return size(CGImageSourceCreateWithURL(url as CFURL, nil).flatMap { CGImageSourceCreateImageAtIndex($0, 0, nil) })
+    }
+    let whole = await written(nil), small = await written(320)
+    check(whole == "640x640" && small == "320x320" && m.status == "Exported bordered-320.jpg, 320 × 320",
+          "Export writes it, the long edge the whole file's: \(whole), \(small)")
+    let edits = DocumentModel.ImageEdits(recipe: m.recipe, whiteBalance: .filmReference, customTemperature: 5500, customTint: 0)
+    var plain = edits
+    plain.recipe.border = nil
+    check(ThumbnailStore.printKey(a, edits: edits) == ThumbnailStore.printKey(a, edits: plain),
+          "the sidebar's picture is the same with one")
+    m.isCropping = true
+    check(await settle(m) && m.preview.isWholeFrame, "while cropping the canvas shows the frame, without it")
+    m.endCropping(keep: true)
+    check(await settle(m) && !m.preview.isWholeFrame && m.recipe.shownBorder != nil, "and with it again after")
+    m.copySettings()
+    m.open(url: b)
+    check(await settle(m) && m.recipe.border == nil, "another picture has none")
+    m.pasteSettings()
+    check(await settle(m) && m.recipe.border == PrintBorder(canvas: .init(width: 1, height: 1), width: 0.05),
+          "until Paste Settings brings it")
+    m.history.undo()
+    check(await settle(m) && m.recipe.border == nil, "and ⌘Z takes it off")
+    m.savePreset(named: "Bordered")
+    m.open(url: a)
+    _ = await settle(m)
+    m.savePreset(named: "Bordered")
+    check(m.presets.first { $0.name == "Bordered" }?.recipe.border?.width == 0.05, "a preset keeps one")
+    m.recipe.border?.enabled = false
+    check(await written(nil) == "600x400", "switched off, the file is the picture alone")
+    m.recipe.border = nil
 }
 
 /// Settings, Films: the films the Film menu leaves out, in Stills and
@@ -1658,11 +1847,17 @@ func exportFolders() async throws {
     let m = DocumentModel(presetStore: PresetStore(directory: dir.deletingLastPathComponent().appendingPathComponent("presets")),
                           defaults: prefs, library: library)
     func path(_ url: URL?) -> String? { url?.resolvingSymlinksInPath().path }
+    // where Export Selected's panel opens
+    @MainActor func selected() -> URL? {
+        var folder: URL?
+        m.startSelectedExport { start in MainActor.assumeIsolated { folder = start.folder } }
+        return folder
+    }
     m.openFolder(dir)
     _ = await settle(m)
 
     m.askToExport()
-    check(m.showsExportPanel && path(m.exportPanelFolder) == path(dir) && path(m.exportSelectedFolder) == path(dir),
+    check(m.showsExportPanel && path(m.exportPanelFolder) == path(dir) && path(selected()) == path(dir),
           "as before, Export and Export Selected open in the picture's folder: \(m.exportPanelFolder?.path ?? "none")")
     m.showsExportPanel = false
     m.duplicate()
@@ -1678,14 +1873,188 @@ func exportFolders() async throws {
     m.showsExportPanel = false
     prefs.set(own.path, forKey: ExportDestination.folderKey)
     m.askToExport()
-    check(noneYet && path(m.exportPanelFolder) == path(own) && path(m.exportSelectedFolder) == path(own),
+    check(noneYet && path(m.exportPanelFolder) == path(own) && path(selected()) == path(own),
           "with a folder of one's own set, both open there; chosen with none set, still the picture's")
     m.showsExportPanel = false
     try fm.removeItem(at: own)
     m.askToExport()
-    check(path(m.exportPanelFolder) == path(dir) && path(m.exportSelectedFolder) == path(dir),
+    check(path(m.exportPanelFolder) == path(dir) && path(selected()) == path(dir),
           "a folder of one's own that is not there gives way to the picture's")
     m.showsExportPanel = false
+    m.library.save(wait: true)
+    m.library.finishWriting()
+}
+
+/// The sub-folder exports go to (ExportSubfolder), made as a panel is asked
+/// for and taken away again when nothing went into it: named after the source
+/// folder, the export's day, the day the folder's first picture was shot, the
+/// camera, the film, as one likes, or several of these.
+@MainActor
+func exportSubfolders() async throws {
+    print("export sub-folders")
+    let fm = FileManager.default
+    let root = scratch.appendingPathComponent("export-subfolders")
+    let dir = root.appendingPathComponent("Christmas"), own = root.appendingPathComponent("Exports")
+    try fm.createDirectory(at: dir, withIntermediateDirectories: true)
+    try fm.createDirectory(at: own, withIntermediateDirectories: true)
+    // B was shot first, on the 24th by its camera's clock, 18 hours ahead of
+    // some of the places this runs in
+    for (name, original, offset, make, model) in [
+        ("A.jpg", "2026:12:26 10:00:00", "+14:00", "NIKON CORPORATION", "NIKON Z f"),
+        ("B.jpg", "2026:12:24 00:30:00", "+14:00", "Panasonic", "DC-S9"),
+        ("C.jpg", "2026:12:25 23:30:00", "-10:00", "Panasonic", "DC-S9")] {
+        try writePhoto(dir.appendingPathComponent(name), width: 300, height: 200, properties: [
+            kCGImagePropertyTIFFDictionary: [kCGImagePropertyTIFFMake: make, kCGImagePropertyTIFFModel: model] as [CFString: Any],
+            kCGImagePropertyExifDictionary: [kCGImagePropertyExifDateTimeOriginal: original,
+                                             kCGImagePropertyExifOffsetTimeOriginal: offset] as [CFString: Any]])
+    }
+    let suite = "flx-apptest-export-subfolders-\(getpid())"
+    let prefs = UserDefaults(suiteName: suite)!
+    prefs.removePersistentDomain(forName: suite)
+    defer { prefs.removePersistentDomain(forName: suite) }
+    let library = ImageLibrary(directory: root.appendingPathComponent("library"), defaults: prefs)
+    library.saveDelay = .milliseconds(50)
+    let m = DocumentModel(presetStore: PresetStore(directory: root.appendingPathComponent("presets")),
+                          defaults: prefs, library: library)
+    func there(_ folder: URL = own) -> [String] { ((try? fm.contentsOfDirectory(atPath: folder.path)) ?? []).sorted() }
+    func set(_ parts: ExportSubfolder.Part...) { prefs.set(ExportSubfolder(parts).rawValue, forKey: ExportSubfolder.key) }
+    // what the panel opens in, by its name; the panel then cancelled
+    @MainActor func asked() async -> String? {
+        m.askToExport()
+        guard await waitUntil({ m.showsExportPanel }) else { return "no panel" }
+        let folder = m.exportPanelFolder
+        let isThere = folder.map(ExportDestination.isFolder) == true
+        m.showsExportPanel = false
+        m.exportPanelCancelled()
+        return isThere ? folder?.lastPathComponent : "not there"
+    }
+    m.openFolder(dir)
+    _ = await settle(m)
+    prefs.set(ExportDestination.ownFolder.rawValue, forKey: ExportDestination.key)
+    prefs.set(own.path, forKey: ExportDestination.folderKey)
+
+    let none = await asked()
+    set(.source)
+    let source = await asked()
+    set(.exported)
+    let today = ExportSubfolder.DateStyle.compact.text(.init(Date())), exported = await asked()
+    set(.film)
+    let film = await asked()
+    set(.own)
+    let unnamed = await asked()
+    prefs.set(" Web / 2048 ", forKey: ExportSubfolder.nameKey)
+    let named = await asked()
+    check(none == "Exports" && source == "Christmas" && exported == today && film == m.filmPack?.name && film != nil
+          && unnamed == "Exports" && named == "Web - 2048",
+          "Export's panel opens in a sub-folder by name, day or film: \([source, exported, film, named].map { $0 ?? "none" })")
+    set(.shot)
+    let shot = await asked(), again = await asked()
+    set(.shot, .source)
+    let both = await asked()
+    prefs.set(ExportSubfolder.DateStyle.dayFirstDotted.rawValue, forKey: ExportSubfolder.DateStyle.key)
+    let dotted = await asked()
+    prefs.removeObject(forKey: ExportSubfolder.DateStyle.key)
+    check(shot == "20261224" && again == shot && both == "20261224 Christmas" && dotted == "24.12.2026 Christmas",
+          "by the day its first picture was shot, as the camera had it, written as set: \([shot, both, dotted].map { $0 ?? "none" })")
+    // the last shot is C: A's camera was half a day ahead of its
+    prefs.set("to", forKey: ExportSubfolder.nameKey)
+    set(.shot, .own, .last)
+    let span = await asked()
+    set(.last)
+    let last = await asked()
+    prefs.set(" Web / 2048 ", forKey: ExportSubfolder.nameKey)
+    check(span == "20261224 to 20261225" && last == "20261225", "or from the first day to the last: \([span, last].map { $0 ?? "none" })")
+    set(.make, .model, .shot)
+    let camera = await asked()
+    prefs.set(ExportSubfolder.Separator.underscore.rawValue, forKey: ExportSubfolder.Separator.key)
+    set(.model, .film)
+    let cameraAndFilm = await asked()
+    prefs.removeObject(forKey: ExportSubfolder.Separator.key)
+    check(camera == "Nikon Z f 20261224" && cameraAndFilm == "Z f_\(film ?? "")",
+          "or several parts, the camera from the picture's file: \([camera, cameraAndFilm].map { $0 ?? "none" })")
+    check(there().isEmpty, "cancelled, each is taken away again: \(there())")
+    set(.shot, .source)
+
+    // the first export makes it, the next finds it
+    m.askToExport()
+    _ = await waitUntil { m.showsExportPanel }
+    m.showsExportPanel = false
+    if let folder = m.exportPanelFolder {
+        await m.export(to: folder.appendingPathComponent("A.jpg"), format: .jpeg, longEdge: 100)
+    }
+    let kept = there(), found = await asked()
+    check(kept == ["20261224 Christmas"] && there(own.appendingPathComponent("20261224 Christmas")) == ["A.jpg"]
+          && found == kept.first && there() == kept, "with a picture in it, it stays, and the next export finds it: \(kept)")
+    // exported somewhere else after all
+    set(.source)
+    m.askToExport()
+    m.showsExportPanel = false
+    let made = there().contains("Christmas")
+    await m.export(to: own.appendingPathComponent("elsewhere.jpg"), format: .jpeg, longEdge: 100)
+    check(made && there() == ["20261224 Christmas", "elsewhere.jpg"], "saved elsewhere, the empty one goes: \(there())")
+    // in the picture's own folder: the same name again would be one too many
+    prefs.set(ExportDestination.pictureFolder.rawValue, forKey: ExportDestination.key)
+    let inside = await asked(), clean = there(dir) == ["A.jpg", "B.jpg", "C.jpg"]
+    set(.own)
+    let beside = await asked()
+    check(inside == "Christmas" && clean && beside == "Web - 2048",
+          "in the picture's folder, none of that folder's own name, but one of yours: \(beside ?? "none")")
+    // a file of that name in its way
+    try Data().write(to: dir.appendingPathComponent("Web - 2048"))
+    let blocked = await asked()
+    try fm.removeItem(at: dir.appendingPathComponent("Web - 2048"))
+    check(blocked == "Christmas", "where it cannot be made, the folder itself: \(blocked ?? "none")")
+
+    // Export Selected, by film: each into its own film's
+    prefs.set(ExportDestination.ownFolder.rawValue, forKey: ExportDestination.key)
+    set(.film)
+    let urls = m.browser.items.map(\.url)
+    m.selectFilm("kodak_portra_400")
+    m.open(url: urls[2])
+    _ = await settle(m)
+    m.selectFilm("kodak_tri_x_400")
+    _ = await settle(m)
+    m.browser.selection = [urls[0], urls[2]]
+    let out = root.appendingPathComponent("by film")
+    try fm.createDirectory(at: out, withIntermediateDirectories: true)
+    var start: ExportStart?
+    m.startSelectedExport { s in MainActor.assumeIsolated { start = s } }
+    check(start?.folder?.lastPathComponent == "Exports" && start?.made == nil,
+          "by film, Export Selected's panel opens in the folder they go in")
+    for _ in 0..<2 {
+        m.exportSelected(to: out, format: .jpeg, longEdge: 100, start: start ?? .init())
+        _ = await waitUntil(timeout: 60) { m.browser.batch == nil }
+    }
+    let names = there(out).map { "\($0): \(there(out.appendingPathComponent($0)).joined(separator: ", "))" }
+    check(names == ["Kodak Portra 400: A_KodakPortra400-2.jpg, A_KodakPortra400.jpg",
+                    "Kodak Tri-X 400: C_KodakTri-X400-2.jpg, C_KodakTri-X400.jpg"],
+          "and each goes into its film's, a second time numbered: \(names)")
+    // by day, camera and film: a day read once, a camera from each file
+    set(.shot, .make, .model)
+    let byCamera = root.appendingPathComponent("by camera")
+    try fm.createDirectory(at: byCamera, withIntermediateDirectories: true)
+    start = nil
+    m.startSelectedExport { s in MainActor.assumeIsolated { start = s } }
+    _ = await waitUntil { start != nil }
+    check(start?.folder?.lastPathComponent == "Exports" && start?.made == nil
+          && ExportSubfolder.phrase(prefs) == ", each in the sub-folder for its camera", "by camera, likewise, and the panel says so")
+    // what the panel said holds, whatever Settings has by the time it is done
+    set(.exported)
+    m.exportSelected(to: byCamera, format: .jpeg, longEdge: 100, start: start ?? .init())
+    _ = await waitUntil(timeout: 60) { m.browser.batch == nil }
+    let sortedOut = there(byCamera).map { "\($0): \(there(byCamera.appendingPathComponent($0)).joined(separator: ", "))" }
+    check(sortedOut == ["20261224 Nikon Z f: A_KodakPortra400.jpg", "20261224 Panasonic DC-S9: C_KodakTri-X400.jpg"],
+          "each goes to its own camera's: \(sortedOut)")
+    // by day: made for the panel, and gone again if none could be printed
+    set(.exported)
+    m.startSelectedExport { s in MainActor.assumeIsolated { start = s } }
+    let day = start?.folder
+    check(day?.lastPathComponent == today && start?.made == day && there().contains(today), "by day, in the day's: \(there())")
+    if let day { m.exportSelected(to: day, format: .jpeg, longEdge: 100, start: start ?? .init()) }
+    _ = await waitUntil(timeout: 60) { m.browser.batch == nil }
+    let printed = day.map { there($0).count }
+    m.startSelectedExport { s in MainActor.assumeIsolated { start = s } }
+    check(printed == 2 && start?.folder == day && start?.made == nil, "both printed there, and there for the next")
     m.library.save(wait: true)
     m.library.finishWriting()
 }
@@ -1694,6 +2063,177 @@ func exportFolders() async throws {
 /// after it, with settings, a flag and an undo history of its own and no
 /// second file; kept in the library and in a sidecar of its own; its export
 /// named apart; deleted, it stays deleted.
+/// The arrow keys from a picture the filter has just left out (`place(from:)`).
+@MainActor
+func steppingUnderAFilter() {
+    print("the keys' place under a filter")
+    let suite = "flx-apptest-places-\(getpid())"
+    let defaults = UserDefaults(suiteName: suite)!
+    let library = ImageLibrary(directory: scratch.appendingPathComponent("places/Library"), defaults: defaults)
+    let m = DocumentModel(presetStore: PresetStore(directory: scratch.appendingPathComponent("places/presets")),
+                          defaults: defaults, library: library)
+    let folder = scratch.appendingPathComponent("places/Roll")
+    let url = (0..<12).map { folder.appendingPathComponent(String(format: "P%02d.NEF", $0)) }
+    let b = m.browser
+    b.show(folder, items: url.map { FolderBrowser.Item(url: $0, size: 1) }, records: [:])
+    b.filter = .withoutRejects
+    b.setFlag(.reject, for: url[5])
+    check(b.neighbour(of: url[5], offset: 1) == url[6] && b.neighbour(of: url[5], offset: -1) == url[4],
+          "X under No Rejects, then an arrow: the next picture, or the one before, not the first of the folder")
+    // listed: 0 1 2 3 4 6 7 8 9 10 11, in rows of four; 6 has moved up into 5's place
+    check(b.place(from: url[5], offset: 4) == 9 && b.shown[9].url == url[10] && b.place(from: url[5], offset: -4) == 1,
+          "a row down or up, straight below or above where it was")
+    b.setFlag(.reject, for: url[6])
+    check(b.neighbour(of: url[6], offset: 1) == url[7] && b.neighbour(of: url[6], offset: -1) == url[4],
+          "past those rejected before it")
+    b.setFlag(.reject, for: url[0])
+    b.setFlag(.reject, for: url[11])
+    check(b.neighbour(of: url[0], offset: -1) == nil && b.neighbour(of: url[0], offset: 1) == url[1]
+          && b.neighbour(of: url[11], offset: 1) == nil && b.neighbour(of: url[11], offset: -1) == url[10],
+          "at either end there is none past it")
+    b.filter = .picks
+    check(b.neighbour(of: url[3], offset: 1) == nil, "with nothing listed, none")
+    b.setFlag(.pick, for: url[2])
+    b.setFlag(.pick, for: url[8])
+    check(b.neighbour(of: url[4], offset: 1) == url[8] && b.neighbour(of: url[4], offset: -1) == url[2]
+          && b.neighbour(of: url[2], offset: 1) == url[8], "Picks likewise")
+    check(b.neighbour(of: folder.appendingPathComponent("other.NEF"), offset: 1) == url[2],
+          "from a picture of another folder, the first listed")
+    defaults.removePersistentDomain(forName: suite)
+}
+
+/// Delete Rejected, into a Trash of the test's own: what goes and what stays,
+/// the picture on screen, the settings, and what cannot be moved.
+@MainActor
+func deleteRejected() async throws {
+    print("delete rejected")
+    let fm = FileManager.default
+    let dir = scratch.appendingPathComponent("rejected/Roll"), bin = scratch.appendingPathComponent("rejected/Trash")
+    for d in [dir, bin] { try fm.createDirectory(at: d, withIntermediateDirectories: true) }
+    let names = ["A", "B", "C", "D", "E", "F"].map { "\($0).tif" }
+    for (i, name) in names.enumerated() {
+        try writeImage(dir.appendingPathComponent(name), width: 300 + 20 * i, height: 200, colour: (1, 0.9, 0.8))
+    }
+    let url = names.map { FolderBrowser.canonical(dir.appendingPathComponent($0)) }
+    let a = url[0], b = url[1], c = url[2], d = url[3], e = url[4], f = url[5]
+
+    var flags: [URL: ImageLibrary.Flag] = [a: .reject, b: .reject, c.duplicate(2): .reject, d: .reject, d.duplicate(2): .reject, f: .pick]
+    let listed = [a, b, b.duplicate(2), c, c.duplicate(2), d, d.duplicate(2), e, f]
+    let plan = RejectedPlan(items: listed, flags: flags)
+    check(plan.files == [a, d] && plan.duplicates == [c.duplicate(2)] && plan.kept == [b],
+          "a reject goes, with its rejected duplicate; a rejected duplicate of a file that stays goes alone; a reject with a duplicate still wanted stays")
+    let asked = plan.question("picture")
+    check(asked.title == "Move 2 rejected pictures to the Trash?" && asked.text.contains("C.tif 2 is deleted too; its file stays")
+          && asked.text.contains("B.tif stays: a duplicate of it is not rejected"),
+          "asked first, saying all three: \(asked.title) \(asked.text)")
+    flags = [b: .reject]
+    let none = RejectedPlan(items: listed, flags: flags)
+    check(none.isEmpty && none.question("picture").title == "Nothing to delete"
+          && RejectedPlan(items: listed, flags: [a: .reject]).question("clip").title == "Move the rejected clip A.tif to the Trash?"
+          && RejectedPlan(items: listed, flags: [c.duplicate(2): .reject]).question("picture").title == "Delete the rejected duplicate C.tif 2?",
+          "one is named, and one that stays is nothing to delete")
+
+    let suite = "flx-apptest-rejected-\(getpid())"
+    let defaults = UserDefaults(suiteName: suite)!
+    defaults.removePersistentDomain(forName: suite)
+    defaults.set(true, forKey: ImageLibrary.sidecarsKey)
+    func model() -> DocumentModel {
+        let kept = ImageLibrary(directory: scratch.appendingPathComponent("rejected/Library"), defaults: defaults)
+        kept.saveDelay = .milliseconds(50)
+        kept.discard = { file in
+            // a file that will not move, as one on a drive without a Trash
+            if file.lastPathComponent == "E.tif" { throw CocoaError(.featureUnsupported) }
+            try FileManager.default.moveItem(at: file, to: bin.appendingPathComponent(file.lastPathComponent))
+        }
+        return DocumentModel(presetStore: PresetStore(directory: scratch.appendingPathComponent("rejected/presets")),
+                             defaults: defaults, library: kept)
+    }
+    func there(_ folder: URL) -> [String] { ((try? fm.contentsOfDirectory(atPath: folder.path)) ?? []).sorted() }
+
+    let m = model()
+    m.openFolder(dir)
+    _ = await settle(m)
+    m.recipe.exposureEV = 0.75
+    _ = await settle(m)
+    m.duplicate()
+    _ = await settle(m)
+    m.flag(.reject, for: [a, a.duplicate(2), c, e])
+    m.flag(.pick, for: [f])
+    m.library.finishWriting()
+    check(m.fileURL == a.duplicate(2) && m.browser.rejects == 4 && m.browser.summary == "7 pictures · 1 picked · 4 rejected"
+          && there(dir).contains("A.tif.2.flx"), "four rejects, one on screen: \(m.browser.summary)")
+    // changed after its last save, and gone before the next one
+    m.recipe.exposureEV = 1.25
+    let failed = await m.deleteRejected(m.browser.rejectedPlan)
+    check(await settle(m) && m.fileURL == b && m.browser.current == b && m.displayImage != nil,
+          "the picture on screen gone, the next one that stays opens: \(m.fileURL?.lastPathComponent ?? "none")")
+    check(m.browser.items.map(\.name) == ["B.tif", "D.tif", "E.tif", "F.tif"] && m.browser.selection == [b]
+          && m.browser.flags == [e: .reject, f: .pick] && m.browser.deleting == 0,
+          "the rejects off the list, the rest as they were: \(m.browser.items.map(\.name))")
+    check(failed.count == 1 && failed[0].hasPrefix("E.tif: ") && fm.fileExists(atPath: e.path),
+          "one that cannot be moved stays, still a reject, and is named: \(failed)")
+    try? await Task.sleep(for: .milliseconds(1000))
+    m.library.save(wait: true)
+    m.library.finishWriting()
+    check(there(bin) == ["A.tif", "A.tif.2.flx", "A.tif.flx", "C.tif", "C.tif.flx"],
+          "in the Trash with the settings beside them: \(there(bin))")
+    check(!there(dir).contains { $0.hasPrefix("A.") || $0.hasPrefix("C.") }, "and no sidecar left or written where they were: \(there(dir))")
+
+    // Put Back in Finder: the file alone, its sidecars left in the Trash
+    try fm.moveItem(at: bin.appendingPathComponent("A.tif"), to: a)
+    let again = model()
+    again.openFolder(dir)
+    _ = await settle(again)
+    check(again.library.record(for: a)?.edits?.recipe.exposureEV == 0.75
+          && again.library.record(for: a.duplicate(2))?.edits?.recipe.exposureEV == 1.25
+          && again.browser.flags == [e: .reject, f: .pick],
+          "put back, it has its settings and its duplicate, the last change too, and is no reject")
+
+    // taken away in Finder meanwhile; then a rejected duplicate whose file stays
+    again.flag(.reject, for: [d, a.duplicate(2)])
+    try fm.moveItem(at: d, to: bin.appendingPathComponent("D-by-hand.tif"))
+    again.open(url: a.duplicate(2))
+    _ = await settle(again)
+    again.flag(nil, for: [e])
+    let second = await again.deleteRejected(again.browser.rejectedPlan)
+    check(await settle(again) && second.isEmpty && again.fileURL == a && fm.fileExists(atPath: a.path)
+          && again.browser.items.map(\.name) == ["A.tif", "B.tif", "E.tif", "F.tif"],
+          "one already gone is dropped; a duplicate goes alone and its file comes on screen: \(again.browser.items.map(\.name)) \(second)")
+
+    // the filter hiding the rejects, and the last picture of the folder on screen
+    again.browser.filter = .withoutRejects
+    again.open(url: f)
+    _ = await settle(again)
+    again.flag(.reject, for: [f])
+    _ = await again.deleteRejected(again.browser.rejectedPlan)
+    check(await settle(again) && again.fileURL == e && again.browser.items.count == 3,
+          "the last one gone, the one before it opens: \(again.fileURL?.lastPathComponent ?? "none")")
+    again.browser.filter = .all
+
+    // every picture rejected: nothing on screen, and the next opens as at launch
+    try fm.removeItem(at: e)
+    again.openFolder(dir)
+    _ = await settle(again)
+    again.recipe.exposureEV = 0.3
+    again.loupeOn = true
+    again.showOriginal = true
+    again.isCropping = true
+    again.flag(.reject, for: [a, b])
+    _ = await again.deleteRejected(again.browser.rejectedPlan)
+    try? await Task.sleep(for: .milliseconds(1500))
+    check(again.fileURL == nil && again.pendingURL == nil && again.displayImage == nil && again.browser.items.isEmpty
+          && !again.canExport && !again.isDecoding && !again.isRendering && !again.isCropping && !again.loupeOn && !again.showOriginal
+          && again.browser.current == nil && again.history.undoName == nil && again.errorMessage == nil,
+          "all of them gone, no picture is on screen: \(again.status)")
+    try fm.moveItem(at: bin.appendingPathComponent("C.tif"), to: c)
+    again.openFolder(dir)
+    check(await settle(again) && again.fileURL == c && again.displayImage != nil && again.canExport,
+          "and the next folder opens as ever")
+    let empty = await again.deleteRejected(again.browser.rejectedPlan)
+    check(empty.isEmpty && again.fileURL == c && fm.fileExists(atPath: c.path), "with no rejects nothing goes")
+    defaults.removePersistentDomain(forName: suite)
+}
+
 @MainActor
 func duplicates() async throws {
     print("duplicates")
@@ -1984,12 +2524,15 @@ FolderBrowser.listsEveryImage = true
 try await folderOrder()
 try await folders()
 try await duplicates()
+steppingUnderAFilter()
+try await deleteRejected()
 try await gridPictures()
 try await printsKept()
 try await undoRedo()
 try await loupe()
 try await newPictures()
 try await exportFolders()
+try await exportSubfolders()
 try await run()
 try? FileManager.default.removeItem(at: scratch)
 print(failures == 0 ? "\nall app checks passed" : "\n\(failures) app check(s) failed")

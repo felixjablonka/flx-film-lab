@@ -6,6 +6,7 @@
 #include <cstdint>
 #include <stdexcept>
 #include <string>
+#include <utility>
 #include <vector>
 
 // A raw file unpacked: the sensor's mosaic and what the decode needs to know
@@ -79,3 +80,6 @@ void readMetadataWithLibRaw(const std::string &path, RawMosaic &m);
 // file alone; 0 where the file records none or cannot be read. For a folder
 // sorted by the date shot.
 long long captureTimeWithLibRaw(const std::string &path);
+// The camera's maker and model as LibRaw names them, from the metadata alone;
+// empty where the file is not one it reads.
+std::pair<std::string, std::string> cameraWithLibRaw(const std::string &path);

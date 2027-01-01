@@ -63,6 +63,8 @@ public:
     void clearError();
     const std::optional<double> &exportProgress() const { return m_exportProgress; }
     bool isExporting() const { return m_exportProgress.has_value(); }
+    // The clip on screen being exported, alone: no batch.
+    const std::optional<ExportProgress> &singleExport() const { return m_singleExport; }
     // How the frame on screen is being read, as the inspector reports it.
     const std::optional<FrameReading> &reading() const { return m_reading; }
     double drawMilliseconds() const { return m_drawMilliseconds; }
@@ -164,15 +166,21 @@ public:
     // a flag and a history of their own; the clip on screen's opens.
     void duplicate(std::vector<QString> paths = {});
     void deleteDuplicates(const std::vector<QString> &paths);
+    // Delete Rejected (Rejects.h), once confirmed, as Document's: the rejected
+    // clips to the Recycle Bin with the looks beside them, the clip on screen
+    // giving way to the next. `done` hears what could not be moved, and why.
+    void deleteRejected(const RejectedPlan &plan, std::function<void(const QStringList &)> done);
     // Every clip selected but the rejects written into `folder`, one after
     // another, as Export writes the one on screen; a clip never opened gets
-    // the look on screen, metered for itself.
-    void exportSelected(const QString &folder);
+    // the look on screen, metered for itself; each in its own film's sub-folder
+    // where Settings sorts by film. `start` is where the dialog opened, tidied
+    // up once done.
+    void exportSelected(const QString &folder, const ExportStart &start = {});
     // The look on screen into the library, and the library onto the disk.
     void prepareToQuit();
 
     QString suggestedExportName();
-    void exportTo(const QString &path);
+    void exportTo(const QString &path, const ExportStart &start = {});
     void cancelExport();
     // HEVC at a data rate of its own, in Mbit/s (the toolbar's Set Data Rate).
     void setCustomRate(double megabits);
@@ -211,6 +219,9 @@ private:
     // is its own: changed since it opened, or already kept.
     void recordCurrent();
     void finishBatch(const QStringList &failures, int done, int total, bool cancelled, const QString &folder);
+    void finishDeleting(const RejectedPlan &plan, const ImageLibrary::Trashed &outcome, bool closed);
+    // No clip on screen, as at launch: the last one's file has gone.
+    void closeClip();
     void adopt(const ClipInfo &info, const QString &path, int id);
     void scheduleRender();
     void finishRender(std::optional<MotionEngine::Output> output, const QString &error);
@@ -232,6 +243,7 @@ private:
     std::optional<ClipInfo> m_clip;
     QString m_clipPath;
     int m_clipID = 0, m_clipCounter = 0;
+    int m_closings = 0;                         // closeClip's: a clip asked for before one never lands
     bool m_isOpening = false;
     QString m_status = QStringLiteral("Open a log clip to begin");
     QString m_error;
@@ -272,6 +284,8 @@ private:
     QTimer m_ticker;
 
     std::optional<double> m_exportProgress;
+    std::optional<ExportProgress> m_singleExport;
+    StayAwake m_awake;
     std::atomic<bool> m_cancelExport{false};
 
     ImageLibrary &m_library;

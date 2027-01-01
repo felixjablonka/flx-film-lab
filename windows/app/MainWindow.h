@@ -23,6 +23,7 @@ class QButtonGroup;
 class QShortcut;
 class QStackedWidget;
 class QToolButton;
+class ExportButton;
 
 // The window (RootView, ContentView, MotionContentView): one half at a time,
 // with the switch between them in the toolbar's centre. Stills is the canvas
@@ -50,6 +51,12 @@ public:
     void openFile(const QString &path);
 
     void openDialog();
+    // The toolbar's Export: the picture or clip on screen, or with several
+    // selected those (FolderBrowser::exportTarget).
+    void exportWhatIsSelected();
+    // Ctrl+E: the one on screen, whatever else is selected. The grid shows no
+    // one picture, so there it is the toolbar's.
+    void exportThis();
     void exportDialog();
     void exportLUTDialog();
     // A folder's pictures, or in Motion its clips, in the sidebar.
@@ -59,6 +66,9 @@ public:
     // Asks before duplicates are deleted: their settings and flags go, the
     // files and the files' other duplicates stay.
     bool confirmDeleteDuplicates(const std::vector<QString> &paths);
+    // Asks before the rejects of the folder on screen go to the Recycle Bin
+    // (Rejects.h), and says afterwards which could not be moved.
+    void deleteRejected();
     // The export's size beside its format (ExportSize): the menu made again
     // for the long edge kept, and a choice in it taken.
     void rebuildSizeMenu();
@@ -89,6 +99,7 @@ private:
     // screens change, or the app comes back to the front.
     void followScreen();
     void refresh();
+    void refreshExport();
     void rebuildPresets();
     void savePresetDialog();
     void cycleSurround();
@@ -104,7 +115,7 @@ private:
     MotionCanvas *m_motionCanvas;
     MotionInspector *m_motionInspector;
     QAction *m_undo, *m_redo, *m_loupe, *m_hideMaskLines, *m_original;
-    QAction *m_copy, *m_paste, *m_export, *m_exportMenu, *m_exportLUT, *m_crop, *m_turnLeft, *m_turnRight;
+    QAction *m_copy, *m_paste, *m_exportMenu, *m_exportLUT, *m_crop, *m_turnLeft, *m_turnRight;
     QAction *m_logFootage, *m_stillsMode, *m_motionMode, *m_editMenu;
     QAction *m_showSidebar, *m_openFolder, *m_exportSelected, *m_previous, *m_next;
     QAction *m_copyLook, *m_pasteLook;
@@ -122,6 +133,7 @@ private:
     QString m_compressionKey;           // what the compression menu lists, to make it again only when it changes
     QButtonGroup *m_surround, *m_modes;
     QToolButton *m_presetsButton;
+    ExportButton *m_export = nullptr;
     // each half's own actions, and its groups on the toolbar
     std::vector<QAction *> m_stillsItems, m_motionItems;
     std::vector<QWidget *> m_stillsBar, m_motionBar;

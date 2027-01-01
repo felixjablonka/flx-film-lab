@@ -172,3 +172,75 @@ enum Controls {
                    + "burn is on variable-contrast paper. It changes the area's contrast without "
                    + "moving its brightness.")
 }
+
+/// The crop menu's proportions: those a crop is stored with (`CropAspect`),
+/// and 1:1, stored as the custom one of 1 to 1 it is. The app's versions
+/// without 1:1 in the menu read it so; proportions with a name of their own
+/// would have cost them all of the picture's settings.
+enum CropChoice: String, CaseIterable, Identifiable {
+    case original = "Original"
+    case threeTwo = "3:2"
+    case fourThree = "4:3"
+    case fiveFour = "5:4"
+    case square = "1:1"
+    case panoramic = "65:24"
+    case custom = "Custom"
+    case free = "Free"
+
+    var id: String { rawValue }
+
+    /// What a crop of it is stored with.
+    var aspect: CropAspect { CropAspect(rawValue: rawValue) ?? .custom }
+
+    /// What the menu shows for a crop. `typing`: Custom was chosen, or its
+    /// sides are being typed, and it stays Custom while they are the same.
+    init(_ geometry: FrameGeometry, typing: Bool) {
+        let square = geometry.aspect == .custom && geometry.customWidth == geometry.customHeight
+        self = square && !typing ? .square : CropChoice(rawValue: geometry.aspect.rawValue) ?? .original
+    }
+}
+
+/// The border's canvas menu: as wide on every side, the proportions pictures
+/// are most often shown in, or any typed (`PrintBorder.canvas`).
+enum BorderCanvas: String, CaseIterable, Identifiable {
+    case even = "Even all round"
+    case square = "1:1"
+    case fourFive = "4:5"
+    case fiveFour = "5:4"
+    case twoThree = "2:3"
+    case threeTwo = "3:2"
+    case nineSixteen = "9:16"
+    case sixteenNine = "16:9"
+    case custom = "Custom"
+
+    var id: String { rawValue }
+
+    /// The sides it names; nil for Even and Custom.
+    var proportion: PrintBorder.Proportion? {
+        let sides = rawValue.split(separator: ":").compactMap { Double($0) }
+        return sides.count == 2 ? .init(width: sides[0], height: sides[1]) : nil
+    }
+
+    /// What the menu shows for a border. `typing`: Custom was chosen, or its
+    /// sides are being typed, and it stays Custom whatever they are.
+    init(_ border: PrintBorder, typing: Bool) {
+        guard let canvas = border.canvas else { self = .even; return }
+        self = typing ? .custom : Self.allCases.first { $0.proportion == canvas } ?? .custom
+    }
+}
+
+/// A slider's way from 0 to 1 whose values go with its square: of 0 to 50 %,
+/// the first percent has a seventh of the way, not a fiftieth. In whole steps
+/// of the last digit shown, so what is read is what is set.
+enum FinerLow {
+    static func value(at place: Double, in range: ClosedRange<Double>, decimals: Int) -> Double {
+        let place = min(max(place, 0), 1), steps = pow(10, Double(decimals))
+        let value = range.lowerBound + place * place * (range.upperBound - range.lowerBound)
+        return min(max((value * steps).rounded() / steps, range.lowerBound), range.upperBound)
+    }
+
+    static func place(of value: Double, in range: ClosedRange<Double>) -> Double {
+        let share = (value - range.lowerBound) / (range.upperBound - range.lowerBound)
+        return min(max(share, 0), 1).squareRoot()
+    }
+}

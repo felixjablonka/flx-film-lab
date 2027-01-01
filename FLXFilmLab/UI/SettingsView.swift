@@ -3,8 +3,10 @@ import SwiftUI
 /// The app's own settings (⌘,): how it looks and works, the same for every
 /// picture and clip. What belongs to a picture, its output colour space among
 /// it, stays in the inspector and travels with its settings and presets.
-/// Three tabs: General; Film & Paper, what a picture opens with and how the
-/// paper follows the film; and Films, which the Film menu lists.
+/// Four tabs: General; Export, where exports go and what is written in them;
+/// Film & Paper, what a picture opens with and how the paper follows the film;
+/// and Films, which the Film menu lists. Each as tall as what is in it, so
+/// short enough for a 13-inch screen.
 struct SettingsView: View {
     @ObservedObject var stills: DocumentModel
     let library: ImageLibrary
@@ -13,6 +15,8 @@ struct SettingsView: View {
         TabView {
             GeneralSettings(stills: stills, library: library)
                 .tabItem { Label("General", systemImage: "gearshape") }
+            ExportTabSettings()
+                .tabItem { Label("Export", systemImage: "square.and.arrow.up") }
             FilmAndPaperSettings()
                 .tabItem { Label("Film & Paper", systemImage: "camera.filters") }
             FilmSettings()
@@ -20,6 +24,28 @@ struct SettingsView: View {
         }
         .preferredColorScheme(.dark)
         .background(UpdateWindowOpener(updates: .shared))
+    }
+}
+
+/// As tall as its rows need; where the screen is not that tall, as tall as it
+/// allows, the form scrolling.
+private struct NoTaller: Layout {
+    let limit: CGFloat
+
+    func sizeThatFits(proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) -> CGSize {
+        let needed = subviews.first?.sizeThatFits(.init(width: proposal.width, height: nil)) ?? .zero
+        return CGSize(width: needed.width, height: min(needed.height, limit))
+    }
+
+    func placeSubviews(in bounds: CGRect, proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) {
+        subviews.first?.place(at: bounds.origin, proposal: .init(bounds.size))
+    }
+}
+
+private extension View {
+    /// The title bar and the tabs above it take the rest.
+    func noTallerThanScreen() -> some View {
+        NoTaller(limit: max((NSScreen.main?.visibleFrame.height ?? 900) - 90, 400)) { self }
     }
 }
 
@@ -36,14 +62,67 @@ private struct GeneralSettings: View {
     @AppStorage(PanelScale.key) private var textSize = PanelScale.standard.rawValue
     @AppStorage("vocabulary") private var vocabularyRaw = Vocabulary.photographic.rawValue
     @AppStorage(ImageLibrary.sidecarsKey) private var savesSidecars = false
+    @AppStorage(UpdateCheck.automaticKey) private var checkForUpdates = true
+    @ObservedObject private var updates = UpdateCheck.shared
+
+    var body: some View {
+        Form {
+            SwiftUI.Section("Interface") {
+                Picker("Text size", selection: $textSize) {
+                    ForEach(PanelScale.allCases) { Text($0.rawValue).tag($0.rawValue) }
+                }
+                .pickerStyle(.segmented)
+                note("The inspector and the sidebar, larger as a whole: their text, controls and width. The toolbar keeps the system's size.")
+                Picker("Control names", selection: $vocabularyRaw) {
+                    ForEach(Vocabulary.allCases) { Text($0.rawValue).tag($0.rawValue) }
+                }
+                note("The Stills sliders. Photographic uses the names Capture One and Lightroom use, where positive always means brighter. Darkroom shows the underlying print controls. Either way the tooltip names the other.")
+            }
+            SwiftUI.Section("Preview") {
+                Picker("Preview size", selection: $stills.proxyMaxDimension) {
+                    ForEach(DocumentModel.previewSizes, id: \.self) { Text(verbatim: "\($0) px").tag($0) }
+                }
+                note("The Stills preview's long side. Larger is sharper on screen and slower to redraw: on an M4 Pro a print control redraws 2560 px in about 16 ms and 4096 px in about 37. A file smaller than this is shown at its own size, never enlarged. Export always prints at full size, whatever the preview's.")
+            }
+            SwiftUI.Section("Library") {
+                Toggle("Save settings beside images", isOn: $savesSidecars)
+                note("Each picture's settings, or clip's look, and its flag also go into a small file beside it, DSC_0871.NEF.flx, which travels with the folder to another drive, another Mac or the Windows app. They are always kept in the app's library too; of the two, the newer counts.")
+            }
+            SwiftUI.Section("Updates") {
+                Toggle("Check for updates once a week", isOn: $checkForUpdates)
+                HStack {
+                    note(updates.lastCheck.map { "Last checked \($0.formatted(date: .long, time: .shortened))." }
+                         ?? "Not checked yet.")
+                    Spacer()
+                    Button("Check Now") { updates.checkNow() }
+                        .disabled(updates.state == .checking)
+                }
+                note("FLX Film Lab asks GitHub whether a newer version has been released, and offers to download it. It sends nothing but its version number, and installs nothing itself.")
+            }
+        }
+        .formStyle(.grouped)
+        .frame(width: 500)
+        .noTallerThanScreen()
+        // turned on, the records already kept are written beside their files too
+        .onChange(of: savesSidecars) { _, on in
+            if on { library.savesSidecars = true }
+        }
+    }
+}
+
+/// Where Export and Export Selected offer to save, in Stills and Motion, and
+/// what is written in the files.
+private struct ExportTabSettings: View {
     @AppStorage(ExportDestination.key) private var exportDestination = ExportDestination.pictureFolder.rawValue
     @AppStorage(ExportDestination.folderKey) private var exportFolderPath = ""
+    @AppStorage(ExportSubfolder.key) private var subfolder = ExportSubfolder.none
+    @AppStorage(ExportSubfolder.Separator.key) private var separator = ExportSubfolder.Separator.space
+    @AppStorage(ExportSubfolder.nameKey) private var subfolderName = ""
+    @AppStorage(ExportSubfolder.DateStyle.key) private var dateStyle = ExportSubfolder.DateStyle.compact
     @AppStorage(Exporter.ExportComment.editedWithKey) private var commentEditedWith = true
     @AppStorage(Exporter.ExportComment.filmKey) private var commentFilm = true
     @AppStorage(Exporter.ExportComment.paperKey) private var commentPaper = true
     @AppStorage(Exporter.ExportComment.filterKey) private var commentFilter = true
-    @AppStorage(UpdateCheck.automaticKey) private var checkForUpdates = true
-    @ObservedObject private var updates = UpdateCheck.shared
 
     /// The comment the ticks would write, on Tri-X through a red filter on
     /// Multigrade.
@@ -54,6 +133,49 @@ private struct GeneralSettings: View {
                                              filter: commentFilter)
         let said = Exporter.Provenance(recipe: recipe, comment: comment).description
         return said.isEmpty ? "Nothing is written there." : "For example: \(said)"
+    }
+
+    private static let exampleDay = ExportSubfolder.Day(year: 2026, month: 12, day: 24)
+    private static let exampleLastDay = ExportSubfolder.Day(year: 2026, month: 12, day: 26)
+
+    /// The folder a picture's sub-folder is made in, and that sub-folder's
+    /// name, for the example.
+    private var subfolderExample: (base: String, name: String?) {
+        let inOwn = exportDestination == ExportDestination.ownFolder.rawValue
+        var naming = ExportSubfolder.Naming(subfolder)
+        naming.style = dateStyle
+        naming.separator = separator
+        naming.source = URL(fileURLWithPath: "/Christmas", isDirectory: true)
+        (naming.shot, naming.last) = (Self.exampleDay, Self.exampleLastDay)
+        naming.camera = ExportCamera(make: "Nikon", model: "Z f")
+        naming.film = "Kodak Portra 400"
+        naming.own = subfolderName
+        return (inOwn && !exportFolderPath.isEmpty ? (exportFolderPath as NSString).lastPathComponent : "Christmas",
+                subfolder.parts == [.source] && !inOwn ? nil : naming.name)
+    }
+
+    /// What there is to know of the parts chosen.
+    private var subfolderNote: String {
+        let parts = subfolder.parts, inOwn = exportDestination == ExportDestination.ownFolder.rawValue
+        if parts.isEmpty { return "Exports go straight into the folder." }
+        if parts == [.source], !inOwn {
+            return "Pictures and clips are in a folder of that name already, so none is made. Choose a folder of your own above to sort exports there as your pictures are, or add another part."
+        }
+        if parts == [.own], ExportSubfolder.usable(subfolderName) == nil { return "Until you type the text, no sub-folder is made." }
+        var says = [(parts.count > 1 ? "Drag the parts to change their order. " : "") + "The sub-folder is made when you export, and used again if it is there."]
+        if subfolder.namesSpan {
+            says.append("The dates are those of the first and last picture or clip in the folder, whatever you export. If both are the same, the date is written once\(subfolder.joinsSpan ? ", without your own text between" : "").")
+        } else if parts.contains(.shot) {
+            says.append("The date is that of the first picture or clip in the folder, whatever you export, so a shoot keeps one date.")
+        } else if parts.contains(.last) {
+            says.append("The date is that of the last picture or clip in the folder, whatever you export.")
+        }
+        if parts.contains(.source), subfolder.namesDay, !subfolder.namesSpan { says.append("A date the source folder's name begins with is not repeated.") }
+        if !subfolder.kinds.isEmpty {
+            says.append("Export Selected puts each picture or clip in the sub-folder for its own \(subfolder.kinds.joined(separator: " and ")).")
+        }
+        if subfolder.namesCamera { says.append("A camera the file does not name, as in some clips, is left out.") }
+        return says.joined(separator: " ")
     }
 
     /// Choosing a folder of one's own with none set asks for one at once, and
@@ -88,27 +210,6 @@ private struct GeneralSettings: View {
 
     var body: some View {
         Form {
-            SwiftUI.Section("Interface") {
-                Picker("Text size", selection: $textSize) {
-                    ForEach(PanelScale.allCases) { Text($0.rawValue).tag($0.rawValue) }
-                }
-                .pickerStyle(.segmented)
-                note("The inspector and the sidebar, larger as a whole: their text, controls and width. The toolbar keeps the system's size.")
-                Picker("Control names", selection: $vocabularyRaw) {
-                    ForEach(Vocabulary.allCases) { Text($0.rawValue).tag($0.rawValue) }
-                }
-                note("The Stills sliders. Photographic uses the names Capture One and Lightroom use, where positive always means brighter. Darkroom shows the underlying print controls. Either way the tooltip names the other.")
-            }
-            SwiftUI.Section("Preview") {
-                Picker("Preview size", selection: $stills.proxyMaxDimension) {
-                    ForEach(DocumentModel.previewSizes, id: \.self) { Text(verbatim: "\($0) px").tag($0) }
-                }
-                note("The Stills preview's long side. Larger is sharper on screen and slower to redraw: on an M4 Pro a print control redraws 2560 px in about 16 ms and 4096 px in about 37. A file smaller than this is shown at its own size, never enlarged. Export always prints at full size, whatever the preview's.")
-            }
-            SwiftUI.Section("Library") {
-                Toggle("Save settings beside images", isOn: $savesSidecars)
-                note("Each picture's settings, or clip's look, and its flag also go into a small file beside it, DSC_0871.NEF.flx, which travels with the folder to another drive, another Mac or the Windows app. They are always kept in the app's library too; of the two, the newer counts.")
-            }
             SwiftUI.Section("Export Folder") {
                 Picker("Export to", selection: destination) {
                     Text("The same folder as the picture or clip").tag(ExportDestination.pictureFolder.rawValue)
@@ -135,6 +236,36 @@ private struct GeneralSettings: View {
                 }
                 note("Where Export and Export Selected first offer to save, in Stills and Motion; the panel lets you choose another folder for one export either way. A folder of your own that is not there, on a drive taken away, gives way to the picture's or clip's until it is back.")
             }
+            SwiftUI.Section("Sub-folder") {
+                SubfolderNameEditor(subfolder: $subfolder)
+                LabeledContent("Example") {
+                    let example = subfolderExample
+                    HStack(alignment: .firstTextBaseline, spacing: 5) {
+                        Image(systemName: "folder").foregroundStyle(.secondary)
+                        Text("\(Text(verbatim: example.base).foregroundStyle(.secondary))\(Text(verbatim: example.name.map { "/\($0)" } ?? "").foregroundStyle(Color.primary))")
+                            .multilineTextAlignment(.trailing)
+                            .fixedSize(horizontal: false, vertical: true)
+                    }
+                }
+                if subfolder.parts.contains(.own) {
+                    TextField("Your own text", text: $subfolderName, prompt: Text("Exports"))
+                }
+                if subfolder.parts.count > 1 {
+                    Picker("Between the parts", selection: $separator) {
+                        Text("Space").tag(ExportSubfolder.Separator.space)
+                        Text("Hyphen  -").tag(ExportSubfolder.Separator.hyphen)
+                        Text("Underscore  _").tag(ExportSubfolder.Separator.underscore)
+                    }
+                }
+                if subfolder.namesDay {
+                    Picker("Date format", selection: $dateStyle) {
+                        ForEach(ExportSubfolder.DateStyle.allCases) { style in
+                            Text(verbatim: "\(style.text(Self.exampleDay))  (\(style.rawValue))").tag(style)
+                        }
+                    }
+                }
+                note(subfolderNote)
+            }
             SwiftUI.Section("Comment in Exported Files") {
                 Toggle("Edited with FLX Film Lab", isOn: $commentEditedWith)
                 Toggle("Film profile", isOn: $commentFilm)
@@ -142,25 +273,10 @@ private struct GeneralSettings: View {
                 Toggle("Camera filter", isOn: $commentFilter)
                 note("What an exported picture's EXIF comment says, and its description where the camera left none, and an exported clip's description. A slide and an instant print, seen as they are, name no paper. With none ticked, nothing is written there; a camera's own comment and description stay either way. \(commentExample)")
             }
-            SwiftUI.Section("Updates") {
-                Toggle("Check for updates once a week", isOn: $checkForUpdates)
-                HStack {
-                    note(updates.lastCheck.map { "Last checked \($0.formatted(date: .long, time: .shortened))." }
-                         ?? "Not checked yet.")
-                    Spacer()
-                    Button("Check Now") { updates.checkNow() }
-                        .disabled(updates.state == .checking)
-                }
-                note("FLX Film Lab asks GitHub whether a newer version has been released, and offers to download it. It sends nothing but its version number, and installs nothing itself.")
-            }
         }
         .formStyle(.grouped)
         .frame(width: 500)
-        .fixedSize(horizontal: false, vertical: true)
-        // turned on, the records already kept are written beside their files too
-        .onChange(of: savesSidecars) { _, on in
-            if on { library.savesSidecars = true }
-        }
+        .noTallerThanScreen()
     }
 }
 
@@ -206,7 +322,7 @@ struct FilmAndPaperSettings: View {
         }
         .formStyle(.grouped)
         .frame(width: 500)
-        .fixedSize(horizontal: false, vertical: true)
+        .noTallerThanScreen()
     }
 
     /// The default film; a new one brings its own paper, which the paper

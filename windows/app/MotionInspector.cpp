@@ -628,7 +628,7 @@ void MotionInspector::buildExport()
     m_content->layout()->addWidget(section);
     QVBoxLayout *body = section->body();
 
-    // the format is in the toolbar, beside Export, as in Stills
+    // Export itself is in the toolbar, its format beside it, as in Stills
     auto *display = new Choice(QStringLiteral("For"));
     display->addItem(QStringLiteral("Windows displays"), int(LutOutput::SRGB));
     display->addItem(QStringLiteral("Apple displays"), int(LutOutput::AppleDisplay));
@@ -644,18 +644,13 @@ void MotionInspector::buildExport()
     auto *row = new QHBoxLayout(buttons);
     row->setContentsMargins(0, theme::px(4), 0, 0);
     row->setSpacing(theme::px(8));
-    auto *exportButton = actionButton(QStringLiteral("Export…"),
-                                      QStringLiteral("Every frame at full size, with the sound copied as it is "
-                                                     "(Ctrl+E)"));
     auto *lutButton = actionButton(
         QStringLiteral("Export LUT…"),
         QStringLiteral("The print as a 65-point .cube for DaVinci Resolve and other editors, Rec.709 (BT.1886) out, "
                        "taking the clip's log the way Resolve reads it: N-Log and V-Log as data levels for a "
                        "full-range file like a Zf's and video levels otherwise, Apple Log on its signal. Effects are "
                        "not in it."));
-    connect(exportButton, &QPushButton::clicked, this, &MotionInspector::exportRequested);
     connect(lutButton, &QPushButton::clicked, this, &MotionInspector::exportLUTRequested);
-    row->addWidget(exportButton);
     row->addWidget(lutButton);
     row->addStretch(1);
     body->addWidget(buttons);
@@ -681,6 +676,5 @@ void MotionInspector::buildExport()
                 "lighter and flatter than here."));
             break;
         }
-        exportButton->setEnabled(m_doc.clip().has_value() && !m_doc.isExporting());
     });
 }

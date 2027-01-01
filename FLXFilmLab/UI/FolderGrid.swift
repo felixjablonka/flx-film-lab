@@ -19,6 +19,8 @@ struct FolderGrid: View {
     /// A cell's button on a picture not in the selection: that one alone.
     let flagOne: (URL, ImageLibrary.Flag?) -> Void
     let duplicate: ([URL]) -> Void
+    /// The folder's rejects to the Trash, once confirmed (RejectPanels).
+    let deleteRejected: () -> Void
 
     nonisolated static let sizeKey = "gridCellSize"
     @AppStorage(FolderGrid.sizeKey) private var cellSize = 220.0
@@ -46,6 +48,20 @@ struct FolderGrid: View {
         }
         .background(Color(nsColor: .windowBackgroundColor))
         .onDisappear { browser.closeGrid() }
+        .onChange(of: browser.items) { old, _ in stayInPlace(old) }
+    }
+
+    /// The picture the keys were on is gone (Delete Rejected, or another folder
+    /// opened): on to the nearest one still listed, after it if there is one,
+    /// so culling goes on where it was.
+    private func stayInPlace(_ old: [FolderBrowser.Item]) {
+        guard let was = cursor, !browser.items.contains(where: { $0.url == was }) else { return }
+        let listed = Set(browser.shown.map(\.url)), before = old.map(\.url)
+        let at = before.firstIndex(of: was) ?? 0
+        let near = (Array(before[at...]) + before[..<at].reversed()).first { listed.contains($0) }
+        cursor = near ?? browser.current ?? browser.shown.first?.url
+        anchor = cursor
+        if let cursor, !browser.selection.contains(cursor) { browser.selection = [cursor] }
     }
 
     // MARK: Head
@@ -54,7 +70,15 @@ struct FolderGrid: View {
         HStack(spacing: 14) {
             Image(systemName: "folder").foregroundStyle(.secondary)
             Text(browser.folder?.lastPathComponent ?? "").font(.headline).lineLimit(1)
-            Text(summary).font(.callout).foregroundStyle(.secondary).lineLimit(1)
+            Text(browser.summary).font(.callout).foregroundStyle(.secondary).lineLimit(1)
+            // Always laid out, seen only with rejects: it is a point taller than
+            // the rest of the head, and the grid must not move at the first X.
+            let hasRejects = browser.rejects > 0 && browser.deleting == 0
+            Button(action: deleteRejected) { Label("Delete Rejected…", systemImage: "trash") }
+                .opacity(hasRejects ? 1 : 0)
+                .disabled(!hasRejects)
+                .accessibilityHidden(!hasRejects)
+                .help("Move the \(browser.rejects == 1 ? "rejected \(noun)" : "\(browser.rejects) rejected \(noun)s") of this folder to the Trash. It asks first.")
             Spacer(minLength: 12)
             FilterPicker(filter: browser.filter, noun: noun, setFilter: { [browser] in browser.filter = $0 })
                 .equatable()
@@ -70,16 +94,6 @@ struct FolderGrid: View {
                 .help("Back to the editor (Esc), as it was. Return or a double-click opens the \(noun) chosen in it.")
         }
         .padding(.horizontal, 16).padding(.vertical, 10)
-    }
-
-    private var summary: String {
-        let shown = browser.shown.count, all = browser.items.count
-        let picks = browser.flags.values.filter { $0 == .pick }.count
-        let rejects = browser.flags.values.filter { $0 == .reject }.count
-        var parts = [shown == all ? "\(all) \(noun)\(all == 1 ? "" : "s")" : "\(shown) of \(all)"]
-        if picks > 0 { parts.append("\(picks) picked") }
-        if rejects > 0 { parts.append("\(rejects) rejected") }
-        return parts.joined(separator: " · ")
     }
 
     // MARK: Grid
@@ -181,8 +195,8 @@ struct FolderGrid: View {
     private func step(_ offset: Int) -> KeyPress.Result {
         let urls = browser.shown.map(\.url)
         guard !urls.isEmpty else { return .handled }
-        let at = cursor.flatMap { urls.firstIndex(of: $0) } ?? 0
-        let next = urls[min(max(at + offset, 0), urls.count - 1)]
+        let to = cursor.flatMap { browser.place(from: $0, offset: offset) } ?? 0
+        let next = urls[min(max(to, 0), urls.count - 1)]
         if NSEvent.modifierFlags.contains(.shift) {
             browser.selection = Set(run(from: anchor ?? cursor ?? next, to: next))
         } else {

@@ -14,6 +14,7 @@
 #include <QStandardPaths>
 
 #include <algorithm>
+#include <mutex>
 #include <tuple>
 
 namespace {
@@ -413,10 +414,133 @@ void ImageLibrary::finishWriting()
 void ImageLibrary::writeSidecar(const Record &record, const QString &item)
 {
     // a folder that cannot be written, a card or a share read-only, keeps
-    // the record in the library alone
-    write([path = sidecarPath(item), data = QJsonDocument(recordToJson(record)).toJson(QJsonDocument::Indented)] {
-        writeFile(path, data);
+    // the record in the library alone; a file that has gone to the Recycle
+    // Bin gets no new sidecar where it was
+    write([path = sidecarPath(item), file = duplicates::file(item),
+           data = QJsonDocument(recordToJson(record)).toJson(QJsonDocument::Indented)] {
+        if (QFileInfo::exists(file))
+            writeFile(path, data);
     });
+}
+
+// MARK: - To the Recycle Bin
+
+namespace {
+
+// The sidecars in `folder` by the name of the file they are of, the file's
+// own and its duplicates'.
+std::map<QString, QStringList> sidecarsIn(const QString &folder)
+{
+    std::map<QString, QStringList> found;
+    const QDir dir(folder);
+    for (const QString &sidecar : dir.entryList({QStringLiteral("*.flx")}, QDir::Files | QDir::Hidden)) {
+        QString file = sidecar.chopped(4);
+        // DSC_0871.NEF.2.flx is duplicate 2's
+        const qsizetype dot = file.lastIndexOf(QLatin1Char('.'));
+        const QString last = file.mid(dot + 1);
+        bool ok = false;
+        const int n = last.toInt(&ok);
+        if (dot > 0 && ok && n >= 2 && last == QString::number(n) && file.left(dot).contains(QLatin1Char('.')))
+            file = file.left(dot);
+        found[file] << dir.filePath(sidecar);
+    }
+    return found;
+}
+
+ImageLibrary::Trashed moveAll(const std::vector<QString> &files,
+                              const std::function<std::optional<QString>(const QString &)> &discard)
+{
+    ImageLibrary::Trashed outcome;
+    std::map<QString, std::map<QString, QStringList>> beside;
+    for (const QString &file : files) {
+        const QFileInfo info(file);
+        const QString folder = info.absolutePath();
+        if (!beside.count(folder))
+            beside[folder] = sidecarsIn(folder);
+        if (const auto why = discard(file)) {
+            // taken away in Explorer meanwhile, it is gone all the same; a
+            // folder that cannot be reached is not
+            if (!QFileInfo::exists(folder) || QFileInfo::exists(file)) {
+                outcome.failed.emplace_back(file, *why);
+                continue;
+            }
+        }
+        outcome.gone.push_back(file);
+        for (const QString &sidecar : beside[folder][info.fileName()])
+            discard(sidecar);
+    }
+    return outcome;
+}
+
+// The files on their way to the bin, and the lock they are read under.
+struct Leaving {
+    std::mutex lock;
+    std::set<QString> files;
+};
+
+Leaving &leaving()
+{
+    static Leaving all;
+    return all;
+}
+
+} // namespace
+
+bool ImageLibrary::isLeaving(const QString &file)
+{
+    Leaving &all = leaving();
+    const std::lock_guard<std::mutex> hold(all.lock);
+    return all.files.count(file) > 0;
+}
+
+void ImageLibrary::trash(const std::vector<QString> &files, std::function<void(const Trashed &)> done)
+{
+    if (files.empty()) {
+        done({});
+        return;
+    }
+    {
+        const std::lock_guard<std::mutex> hold(leaving().lock);
+        leaving().files.insert(files.begin(), files.end());
+    }
+    write([this, files, discard = discard, done = std::move(done)] {
+        // this library outlives its writer
+        QMetaObject::invokeMethod(this, [this, files, outcome = moveAll(files, discard), done] {
+            {
+                const std::lock_guard<std::mutex> hold(leaving().lock);
+                for (const QString &file : files)
+                    leaving().files.erase(file);
+            }
+            clearFlags(outcome.gone);
+            done(outcome);
+        }, Qt::QueuedConnection);
+    });
+}
+
+// The flags off the records of `files` and of their duplicates.
+void ImageLibrary::clearFlags(const std::vector<QString> &files)
+{
+    std::map<QString, std::set<QString>> names;
+    for (const QString &file : files) {
+        const QFileInfo info(file);
+        names[folderKey(info.absolutePath())].insert(info.fileName());
+    }
+    for (const auto &[key, gone] : names) {
+        auto it = m_folders.find(key);
+        if (it == m_folders.end()) {
+            auto read = readFolderFile(key);
+            if (!read)
+                continue;
+            it = m_folders.emplace(key, std::move(*read)).first;
+        }
+        for (auto &[name, record] : it->second.records)
+            if (record.flag && gone.count(duplicates::file(name))) {
+                record.flag.reset();
+                record.modified = nowToTheSecond();
+                m_unsaved.insert(key);
+            }
+    }
+    scheduleSave();
 }
 
 void ImageLibrary::write(std::function<void()> work, bool wait)

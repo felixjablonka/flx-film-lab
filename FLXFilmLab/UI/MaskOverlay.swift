@@ -1,3 +1,4 @@
+import AppKit
 import SwiftUI
 
 /// On-canvas mask editing: draw the outline, drag the control points.
@@ -34,6 +35,11 @@ struct MaskOverlay: View {
     @State private var dragOrigin: [String: CGPoint] = [:]
     /// A gradient's handles at the start of a drag: the middle one moves both.
     @State private var gradientDragOrigin: [CGPoint]?
+    /// A point being drawn out of a polygon's edge: the mask, the point it
+    /// comes after, where the edge was, and the press that began it.
+    @State private var adding: (mask: UUID, after: Int, start: CGPoint, press: CGPoint)?
+    /// A polygon being moved whole: its points and its middle as the drag began.
+    @State private var moving: (mask: UUID, points: [CGPoint], middle: CGPoint)?
 
     var body: some View {
         if linesHidden {
@@ -127,9 +133,9 @@ struct MaskOverlay: View {
         guard !pts.isEmpty else { return path }
         switch mask.shape {
         case .polygon:
-            guard pts.count >= 3 else { return path }
-            path.move(to: pts[0])
-            for p in pts.dropFirst() { path.addLine(to: p) }
+            // The mask's own edge, which bows out between its points.
+            guard pts.count >= LocalMask.fewestPoints else { return path }
+            path.addLines(MaskRasterizer.polygonOutline(mask.points).map(point))
             path.closeSubpath()
         case .oval:
             guard pts.count >= 3 else { return path }
@@ -165,16 +171,95 @@ struct MaskOverlay: View {
         // handles are on screen.
         if masks.indices.contains(maskIndex) {
             let mask = masks[maskIndex]
+            if mask.shape == .polygon, mask.enabled {
+                let middles = MaskRasterizer.polygonMiddles(mask.points)
+                ForEach(middles.indices, id: \.self) { i in
+                    addingDot(mask: mask, after: i, at: middles[i])
+                }
+            }
             ForEach(mask.points.indices, id: \.self) { i in
                 handle(maskIndex: maskIndex, pointIndex: i, isCentre: mask.shape == .oval && i == 0)
             }
+            if mask.shape == .polygon, mask.enabled, mask.points.count >= LocalMask.fewestPoints {
+                middleHandle(mask: mask)
+            }
         }
+    }
+
+    /// Between a polygon's points, on its edge: dragged, it is another point.
+    /// Not where the two are so close that their own handles meet. The one
+    /// being dragged stays, unseen, or its drag would end with it.
+    private func addingDot(mask: LocalMask, after i: Int, at middle: CGPoint) -> some View {
+        let a = point(mask.points[i]), b = point(mask.points[(i + 1) % mask.points.count])
+        let isAdding = adding?.mask == mask.id && adding?.after == i
+        let shows = hypot(b.x - a.x, b.y - a.y) > 44 && !isAdding
+
+        return Circle()
+            .fill(Color.white.opacity(0.9))
+            .overlay(Circle().stroke(Color.accentColor, lineWidth: 1.2))
+            .frame(width: 7, height: 7)
+            .contentShape(Circle().inset(by: -6))
+            .opacity(shows ? 1 : 0)
+            .position(point(middle))
+            .gesture(
+                // A click alone adds nothing.
+                DragGesture(minimumDistance: 3, coordinateSpace: .named(Self.space))
+                    .onChanged { value in
+                        guard let index = masks.firstIndex(where: { $0.id == mask.id }),
+                              masks[index].points.indices.contains(i) else { return }
+                        if adding?.mask != mask.id || adding?.after != i || adding?.press != value.startLocation {
+                            adding = (mask.id, i, middle, value.startLocation)
+                            masks[index].points.insert(dragged(middle, by: value.translation), at: i + 1)
+                        } else if let start = adding?.start, masks[index].points.indices.contains(i + 1) {
+                            masks[index].points[i + 1] = dragged(start, by: value.translation)
+                        }
+                    }
+                    .onEnded { _ in adding = nil }
+            )
+            .allowsHitTesting(shows || isAdding)
+    }
+
+    /// In a polygon's middle, as an oval's centre: it carries the whole.
+    private func middleHandle(mask: LocalMask) -> some View {
+        let middle = MaskRasterizer.polygonCentre(mask.points), at = point(middle)
+        // In a small mask, no nearer to a point than halfway: the press goes
+        // to the handle it is closest to.
+        let nearest = mask.points.map(point).map { hypot($0.x - at.x, $0.y - at.y) }.min() ?? 0
+        return Circle()
+            .fill(Color.white)
+            .overlay(Circle().stroke(Color.accentColor, lineWidth: 1.4))
+            .frame(width: 11, height: 11)
+            .contentShape(Circle().inset(by: 5.5 - min(14.5, nearest / 2)))
+            .position(at)
+            .gesture(
+                DragGesture(minimumDistance: 0, coordinateSpace: .named(Self.space))
+                    .onChanged { value in
+                        guard let index = masks.firstIndex(where: { $0.id == mask.id }) else { return }
+                        if moving?.mask != mask.id { moving = (mask.id, masks[index].points, middle) }
+                        guard let start = moving, start.points.count == masks[index].points.count else { return }
+                        let to = value.translation == .zero ? start.middle : dragged(start.middle, by: value.translation)
+                        let moved = start.points.map {
+                            CGPoint(x: $0.x + (to.x - start.middle.x), y: $0.y + (to.y - start.middle.y))
+                        }
+                        if moved != masks[index].points { masks[index].points = moved }
+                    }
+                    .onEnded { _ in moving = nil }
+            )
+    }
+
+    private func removePoint(_ i: Int, of id: UUID) {
+        guard let index = masks.firstIndex(where: { $0.id == id }), masks[index].canLosePoint,
+              masks[index].points.indices.contains(i) else { return }
+        // The points after it go by other numbers now.
+        dragOrigin = [:]
+        masks[index].points.remove(at: i)
     }
 
     private func handle(maskIndex: Int, pointIndex: Int, isCentre: Bool) -> some View {
         let position = masks.indices.contains(maskIndex)
             && masks[maskIndex].points.indices.contains(pointIndex)
             ? point(masks[maskIndex].points[pointIndex]) : .zero
+        let mask = masks.indices.contains(maskIndex) ? masks[maskIndex] : LocalMask(shape: .oval)
 
         return Circle()
             .fill(isCentre ? Color.white : Color.accentColor)
@@ -182,6 +267,14 @@ struct MaskOverlay: View {
             .frame(width: isCentre ? 11 : 9, height: isCentre ? 11 : 9)
             // A 9-point target is hard to hit; the padding is invisible but grabbable.
             .contentShape(Circle().inset(by: -9))
+            .overlay {
+                if mask.shape == .polygon {
+                    HandleMenu(title: "Delete Point", isEnabled: mask.canLosePoint) {
+                        removePoint(pointIndex, of: mask.id)
+                    }
+                    .frame(width: 27, height: 27)
+                }
+            }
             .position(position)
             .gesture(
                 DragGesture(minimumDistance: 0, coordinateSpace: .named(Self.space))
@@ -193,7 +286,9 @@ struct MaskOverlay: View {
                         let start = dragOrigin[key] ?? masks[maskIndex].points[pointIndex]
                         if dragOrigin[key] == nil { dragOrigin[key] = start }
 
-                        let moved = dragged(start, by: value.translation)
+                        // A press alone moves nothing, not even by a rounding.
+                        let moved = value.translation == .zero ? start : dragged(start, by: value.translation)
+                        guard moved != masks[maskIndex].points[pointIndex] else { return }
 
                         if isCentre {
                             // An oval's axes are stored relative to its centre, so
@@ -214,6 +309,8 @@ struct MaskOverlay: View {
                         dragOrigin["\(masks[maskIndex].id)-\(pointIndex)"] = nil
                     }
             )
+            .simultaneousGesture(TapGesture(count: 2).onEnded { removePoint(pointIndex, of: mask.id) },
+                                 including: mask.shape == .polygon ? .all : .subviews)
     }
 
     // MARK: - Exposure gradient
@@ -298,5 +395,50 @@ struct MaskOverlay: View {
                     }
                     .onEnded { _ in gradientDragOrigin = nil }
             )
+    }
+}
+
+/// A handle's right-click menu, of one command. AppKit's: SwiftUI's
+/// `contextMenu` does not open on a view that can also be dragged. Laid over
+/// the handle, it takes the right-click (or Control-click) and nothing else.
+private struct HandleMenu: NSViewRepresentable {
+    let title: String
+    let isEnabled: Bool
+    let action: () -> Void
+
+    final class Catcher: NSView {
+        var title = "", isEnabled = true, action: () -> Void = {}
+
+        override func hitTest(_ point: NSPoint) -> NSView? {
+            guard let event = NSApp.currentEvent,
+                  event.type == .rightMouseDown
+                    || (event.type == .leftMouseDown && event.modifierFlags.contains(.control)) else { return nil }
+            return super.hitTest(point)
+        }
+
+        override func menu(for event: NSEvent) -> NSMenu? {
+            let menu = NSMenu()
+            menu.autoenablesItems = false
+            let item = NSMenuItem(title: title, action: #selector(choose), keyEquivalent: "")
+            item.target = self
+            item.isEnabled = isEnabled
+            menu.addItem(item)
+            return menu
+        }
+
+        // Only a Control-click comes here (hitTest).
+        override func mouseDown(with event: NSEvent) {
+            if let menu = menu(for: event) { NSMenu.popUpContextMenu(menu, with: event, for: self) }
+        }
+
+        @objc private func choose() { action() }
+    }
+
+    func makeNSView(context: Context) -> Catcher { Catcher() }
+
+    func updateNSView(_ view: Catcher, context: Context) {
+        view.title = title
+        view.isEnabled = isEnabled
+        view.action = action
     }
 }

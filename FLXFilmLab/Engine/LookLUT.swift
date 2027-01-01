@@ -296,6 +296,7 @@ final class LookBaker {
         r.exposureGradients = nil     // they cover part of the frame
         r.effects = nil               // bloom and glow spread light between pixels
         r.frameGeometry = nil         // the lattice is not a picture
+        r.border = nil
         r.outputColorSpace = "sRGB"   // Rec.709 primaries; the encoding is the LUT's own
         return r
     }

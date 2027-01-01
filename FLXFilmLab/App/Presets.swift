@@ -2,7 +2,7 @@ import Foundation
 
 /// Settings saved by name, to put on any image later, in this session or
 /// another: what Copy Settings copies — film, paper, print or light table,
-/// camera filter, every slider and auto, and white balance. Masks, gradients
+/// camera filter, every slider and auto, the border and white balance. Masks, gradients
 /// and the crop belong to the frame they were made for and are never in one.
 struct Preset: Codable, Equatable, Identifiable {
     var name: String

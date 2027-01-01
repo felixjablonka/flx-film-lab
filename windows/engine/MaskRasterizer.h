@@ -42,6 +42,21 @@ struct Geometry {
     }
 };
 
+// The edge of a polygon through `points`: Catmull-Rom, so it bows out past
+// them, as a cut card has no sharp corners either. The mask is filled inside
+// it and the canvas draws it, each in coordinates of its own: scaled, turned
+// or sheared, it is the same curve.
+constexpr int kSamplesPerSegment = 12;
+std::vector<PointD> polygonOutline(const std::vector<PointD> &points);
+// On that edge, halfway from each point to the next: where the canvas offers
+// another point. One added there changes the edge less than one on the
+// straight line between the two. None for fewer than three points.
+std::vector<PointD> polygonMiddles(const std::vector<PointD> &points);
+// A polygon's middle, always inside it: where the canvas takes hold of the
+// whole. The centre of its area, or, where the shape bends round that, the
+// middle of the widest stretch inside it at that height.
+PointD polygonCentre(const std::vector<PointD> &points);
+
 // One mask's coverage, 0 to 1, at the map's size: shape, feather, invert.
 std::vector<float> coverage(const LocalMask &mask, int width, int height);
 

@@ -65,10 +65,15 @@ private:
     void buildMasks();
     void buildEffects();
     void buildFilmCharacter();
+    void buildBorder();
     void buildOutput();
 
     Document &m_doc;
     Vocabulary m_vocabulary = Vocabulary::Photographic;
+    // Custom chosen for this picture's crop: its sides show, to be typed, also
+    // while they are 1 to 1 (CropChoice)
+    bool m_typesCrop = false;
+    QString m_typesCropFor;
     QWidget *m_content;
     std::vector<SpecBinding> m_specs;
     std::vector<std::function<void()>> m_refreshers;    // each control's own

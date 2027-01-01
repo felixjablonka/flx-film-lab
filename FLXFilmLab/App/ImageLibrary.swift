@@ -66,6 +66,8 @@ final class ImageLibrary {
     /// How long changes wait before they are written, so a slider dragged
     /// writes once it has settled.
     var saveDelay: Duration = .seconds(1)
+    /// Moves a file to the Trash, never deletes it: the tests' own put there.
+    var discard: @Sendable (URL) throws -> Void = { try FileManager.default.trashItem(at: $0, resultingItemURL: nil) }
 
     init(directory: URL = ImageLibrary.standardDirectory, defaults: UserDefaults = .standard) {
         self.directory = directory
@@ -232,10 +234,91 @@ final class ImageLibrary {
         encoder.dateEncodingStrategy = .iso8601
         encoder.outputFormatting = [.prettyPrinted, .sortedKeys]
         guard let data = try? encoder.encode(record) else { return }
-        let file = Self.sidecar(for: url)
+        let sidecar = Self.sidecar(for: url), file = url.itemFile.path
         // A folder that cannot be written, a card or a share read-only, keeps
-        // the record in the library alone.
-        writer.async { try? data.write(to: file, options: .atomic) }
+        // the record in the library alone; a file that has gone to the Trash
+        // gets no new sidecar where it was.
+        writer.async {
+            guard FileManager.default.fileExists(atPath: file) else { return }
+            try? data.write(to: sidecar, options: .atomic)
+        }
+    }
+
+    // MARK: To the Trash
+
+    /// What moving files to the Trash came to: those no longer in their
+    /// folder, and those still there, each with the reason.
+    struct Trashed: Sendable {
+        var gone: [URL] = []
+        var failed: [(file: URL, reason: String)] = []
+    }
+
+    /// Move `files` to the Trash, each with the sidecars beside it, its
+    /// duplicates' too. Off the main thread, after every sidecar still being
+    /// written. The records stay, their flags taken off, so a file put back
+    /// comes back with its settings and is not a reject again, and neither is
+    /// a new file that takes its name.
+    func trash(_ files: [URL]) async -> Trashed {
+        guard !files.isEmpty else { return Trashed() }
+        let discard = self.discard
+        let outcome = await withCheckedContinuation { (done: CheckedContinuation<Trashed, Never>) in
+            writer.async(qos: .userInitiated) { done.resume(returning: Self.trash(files, discard)) }
+        }
+        clearFlags(of: outcome.gone)
+        return outcome
+    }
+
+    nonisolated private static func trash(_ files: [URL], _ discard: (URL) throws -> Void) -> Trashed {
+        let fm = FileManager.default
+        var outcome = Trashed()
+        var beside: [URL: [String: [URL]]] = [:]
+        for file in files {
+            let folder = file.deletingLastPathComponent()
+            if beside[folder] == nil { beside[folder] = sidecars(in: folder) }
+            do {
+                try discard(file)
+            } catch {
+                // Taken away in Finder meanwhile, it is gone all the same; a
+                // folder that cannot be reached is not.
+                guard fm.fileExists(atPath: folder.path), !fm.fileExists(atPath: file.path) else {
+                    outcome.failed.append((file, error.localizedDescription))
+                    continue
+                }
+            }
+            outcome.gone.append(file)
+            for sidecar in beside[folder]?[file.lastPathComponent] ?? [] { try? discard(sidecar) }
+        }
+        return outcome
+    }
+
+    /// The sidecars in `folder` by the name of the file they are of, the
+    /// file's own and its duplicates'.
+    nonisolated private static func sidecars(in folder: URL) -> [String: [URL]] {
+        var found: [String: [URL]] = [:]
+        for name in (try? FileManager.default.contentsOfDirectory(atPath: folder.path)) ?? []
+        where name.hasSuffix("." + sidecarExtension) {
+            let file = Duplicates.sidecarDuplicate(name, sidecarExtension: sidecarExtension)?.file
+                ?? String(name.dropLast(sidecarExtension.count + 1))
+            found[file, default: []].append(folder.appendingPathComponent(name))
+        }
+        return found
+    }
+
+    /// Take the flags off the records of `files` and of their duplicates.
+    private func clearFlags(of files: [URL]) {
+        for (folder, files) in Dictionary(grouping: files, by: { $0.deletingLastPathComponent() }) {
+            let path = Self.path(folder), names = Set(files.map(\.lastPathComponent))
+            guard var entry = folders[path] ?? readFolderFile(path) else { continue }
+            for (name, var record) in entry.records
+            where record.flag != nil && names.contains(Duplicates.item(named: name, in: folder).lastPathComponent) {
+                record.flag = nil
+                record.modified = Date()
+                entry.records[name] = record
+                unsaved.insert(path)
+            }
+            folders[path] = entry
+        }
+        scheduleSave()
     }
 
     // MARK: Files

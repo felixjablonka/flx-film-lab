@@ -45,6 +45,7 @@ enum class Icon {
     More,           // a menu of more: three dots in a circle
     UpDown,         // a menu button's: a chevron up over one down
     Grid,           // the folder as a grid: four tiles in two rows
+    Bin,            // Delete Rejected's: a bin standing open, its lid swung up
 };
 
 // The icon in the toolbar's inks: light, brighter while on (unless

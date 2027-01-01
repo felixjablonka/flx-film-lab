@@ -10,7 +10,6 @@
 class QLabel;
 class QListView;
 class QMenu;
-class QProgressBar;
 class QPushButton;
 class QStackedWidget;
 class QToolButton;
@@ -20,10 +19,11 @@ class SidebarList;
 
 // The folder's pictures down the left of the window, a small print and its
 // name beside it (FolderSidebar.swift): click one to show it, Ctrl- or
-// Shift-click to select several for Paste Settings to Selected and Export
-// Selected, Up and Down to step (with Shift to extend the selection), Ctrl+A
+// Shift-click to select several for Paste Settings to Selected and the
+// toolbar's Export, Up and Down to step (with Shift to extend the selection), Ctrl+A
 // for all. P picks, X rejects and U unflags what is selected; a reject is
-// dimmed and left out of batch actions, never deleted.
+// dimmed and left out of batch actions, its file as it is until Delete
+// Rejected, in the head, moves it to the Recycle Bin.
 //
 // A selection is a thin accent line round the print, not a highlight. It
 // watches the browser and its thumbnails alone, never the document, so a
@@ -50,7 +50,6 @@ signals:
     void flagPathRequested(const QString &path, std::optional<ImageLibrary::Flag> flag);
     void pasteToSelectedRequested();
     void exportSelectedRequested();
-    void cancelBatchRequested();
     void stepRequested(int offset);
     // The folder as a grid filling the window (FolderGrid).
     void gridRequested();
@@ -58,6 +57,8 @@ signals:
     void duplicateRequested(const std::vector<QString> &paths);
     // These duplicates deleted, once confirmed; never a file.
     void deleteDuplicatesRequested(const std::vector<QString> &paths);
+    // The folder's rejects to the Recycle Bin, once confirmed (Rejects.h).
+    void deleteRejectedRequested();
 
 private:
     QWidget *buildHeader();
@@ -76,16 +77,16 @@ private:
     FolderBrowser &m_browser;
     QStackedWidget *m_pages;
     QLabel *m_folderName, *m_summary;
-    QToolButton *m_menuButton;
+    QToolButton *m_menuButton, *m_deleteRejected;
     QMenu *m_menu;
+    QAction *m_deleteRejectedItem;
     Segmented *m_filter;
     SidebarModel *m_model;
     SidebarList *m_list;
     std::function<QPoint(int, ImageLibrary::Flag)> m_buttons;     // flagButtonCentre's
-    QWidget *m_footer, *m_batchBox, *m_selectionBox;
-    QProgressBar *m_progress;
-    QLabel *m_batchLabel, *m_rejectsLabel;
-    QPushButton *m_paste, *m_exportSelected;
+    QWidget *m_footer;
+    QLabel *m_selectedLabel, *m_rejectsLabel;
+    QPushButton *m_paste;
     // set while the browser's selection is being put into the list's
     bool m_syncing = false;
 };

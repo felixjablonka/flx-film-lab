@@ -2,6 +2,7 @@
 #include "Icons.h"
 
 #include "AppSettings.h"
+#include "BorderControls.h"
 #include "CurvesView.h"
 #include "Document.h"
 #include "Theme.h"
@@ -73,22 +74,22 @@ QToolButton *deleteButton(const QString &help)
 
 // A button that adds something (a gradient, an oval, a mask), its icon
 // beside its name
-QPushButton *addButton(const QString &text, std::optional<icons::Icon> icon = std::nullopt)
+// `narrow` for a row of several, which has to fit the panel.
+QPushButton *addButton(const QString &text, std::optional<icons::Icon> icon = std::nullopt, bool narrow = false)
 {
     auto *b = new QPushButton(text);
     b->setFont(theme::panelSmall());
     b->setCursor(Qt::PointingHandCursor);
-    if (icon) {
+    b->setIconSize(QSize(theme::px(14), theme::px(14)));
+    if (icon)
         b->setIcon(icons::icon(*icon));
-        b->setIconSize(QSize(theme::px(14), theme::px(14)));
-    }
     b->setStyleSheet(QStringLiteral("QPushButton { background: #353535; color: #d6d6d6; border: 1px solid #3e3e3e;"
                                     " border-radius: %1px; padding: %2px %3px; }"
                                     "QPushButton:hover { background: #3e3e3e; }"
                                     "QPushButton:disabled { color: #666; }")
                          .arg(theme::px(6))
                          .arg(theme::px(3))
-                         .arg(theme::px(9)));
+                         .arg(theme::px(narrow ? 5 : 9)));
     return b;
 }
 
@@ -121,7 +122,7 @@ QIcon eyeIcon(bool struck, QColor colour)
 // draw lines on the picture.
 QPushButton *linesButton(Document &doc, QObject *owner, std::vector<std::function<void()>> &refreshers)
 {
-    auto *b = addButton(QString());
+    auto *b = addButton(QString(), std::nullopt, true);
     b->setCheckable(true);
     b->setStyleSheet(b->styleSheet() + QStringLiteral("QPushButton:checked { background: #5a5a5a; }"));
     QObject::connect(b, &QPushButton::clicked, owner, [&doc](bool hidden) { doc.setMaskLinesHidden(hidden); });
@@ -179,6 +180,7 @@ Inspector::Inspector(Document &document, QWidget *parent)
     buildMasks();
     buildEffects();
     buildFilmCharacter();
+    buildBorder();
     buildOutput();
     layout->addStretch(1);
 
@@ -282,10 +284,20 @@ void Inspector::buildCrop()
                                        "(Ctrl+R)."), icons::Icon::Crop, true);
     connect(crop, &QToolButton::clicked, this, [this](bool on) { m_doc.setCropping(on); });
     auto *aspect = new Choice({});
-    for (CropAspect a : cropAspects())
-        aspect->addItem(QString::fromStdString(cropAspectName(a)), int(a));
-    aspect->setHelp(QStringLiteral("The crop's proportions. Original keeps the frame's own; Free has none."));
-    connect(aspect, &Choice::chosen, this, [this](const QVariant &v) { m_doc.setCropAspect(CropAspect(v.toInt())); });
+    for (int i = 0; i < int(cropChoices().size()); ++i)
+        aspect->addItem(cropChoices()[size_t(i)].name, i);
+    aspect->setHelp(QStringLiteral("The crop's proportions. Original keeps the frame's own, Custom takes any you type, "
+                                   "and Free has none."));
+    connect(aspect, &Choice::chosen, this, [this](const QVariant &v) {
+        const CropChoice &choice = cropChoices()[size_t(v.toInt())];
+        m_typesCrop = choice.aspect == CropAspect::Custom && !choice.square;
+        m_typesCropFor = m_doc.filePath();
+        if (choice.square)
+            m_doc.setCustomAspect(1, 1);
+        else
+            m_doc.setCropAspect(choice.aspect);
+        refresh();
+    });
     auto *swap = button(QString(), QStringLiteral("Stand the crop up, or lay it down."), icons::Icon::SwapAspect);
     connect(swap, &QToolButton::clicked, this, [this] { m_doc.swapCropOrientation(); });
     firstRow->addWidget(crop);
@@ -315,9 +327,17 @@ void Inspector::buildCrop()
     customRow->addWidget(customHeight);
     customRow->addStretch(1);
     auto setCustom = [this, customWidth, customHeight] {
+        // a field left as it was says nothing new, as when it goes with 1:1 chosen
+        const FrameGeometry &g = m_doc.recipe().geometry;
+        if (customWidth->text() == QLocale().toString(g.customWidth, 'g', 6)
+            && customHeight->text() == QLocale().toString(g.customHeight, 'g', 6))
+            return;
         const double w = QLocale().toDouble(customWidth->text()), h = QLocale().toDouble(customHeight->text());
-        if (w > 0 && h > 0)
-            m_doc.setCustomAspect(w, h);
+        if (!(w > 0 && h > 0))
+            return;
+        m_typesCrop = true;
+        m_typesCropFor = m_doc.filePath();
+        m_doc.setCustomAspect(w, h);
     };
     connect(customWidth, &QLineEdit::editingFinished, this, setCustom);
     connect(customHeight, &QLineEdit::editingFinished, this, setCustom);
@@ -362,9 +382,13 @@ void Inspector::buildCrop()
         const bool image = m_doc.hasImage();
         crop->setChecked(m_doc.isCropping());
         level->setChecked(m_doc.isLevelling());
-        aspect->setCurrent(int(g.aspect));
-        swap->setEnabled(image && g.aspect != CropAspect::Free);
-        custom->setVisible(g.aspect == CropAspect::Custom);
+        if (m_typesCropFor != m_doc.filePath())
+            m_typesCrop = false;
+        const int choice = cropChoice(g, m_typesCrop);
+        const bool square = cropChoices()[size_t(choice)].square;
+        aspect->setCurrent(choice);
+        swap->setEnabled(image && g.aspect != CropAspect::Free && !square);
+        custom->setVisible(g.aspect == CropAspect::Custom && !square);
         if (!customWidth->hasFocus())
             customWidth->setText(QLocale().toString(g.customWidth, 'g', 6));
         if (!customHeight->hasFocus())
@@ -1045,7 +1069,7 @@ void Inspector::buildMasks()
          {std::tuple{QStringLiteral("Polygon"), MaskShape::Polygon, icons::Icon::Polygon},
           std::tuple{QStringLiteral("Oval"), MaskShape::Oval, icons::Icon::Oval},
           std::tuple{QStringLiteral("Gradient"), MaskShape::Gradient, icons::Icon::Gradient}}) {
-        auto *b = addButton(label, icon);
+        auto *b = addButton(label, icon, true);
         connect(b, &QPushButton::clicked, this, [this, shape] { m_doc.addMask(shape); });
         addsRow->addWidget(b);
     }
@@ -1119,6 +1143,10 @@ void Inspector::buildMasks()
                     for (QWidget *w : {static_cast<QWidget *>(stops), static_cast<QWidget *>(feather),
                                        static_cast<QWidget *>(grade), static_cast<QWidget *>(invert)})
                         row->layout()->addWidget(w);
+                    if (m.shape == MaskShape::Polygon)
+                        row->layout()->addWidget(note(QStringLiteral(
+                            "Drag the middle to move it, or a small dot on the outline to add a point there. "
+                            "Double-click a point to remove it.")));
                 }
                 rowsLayout->addWidget(row);
                 // shown now: one added while its section is on screen was not
@@ -1348,6 +1376,27 @@ void Inspector::buildFilmCharacter()
         edgeWidth->setEnabled(!camera);
         diffusion->setEnabled(!camera);
         scatter->setEnabled(!camera);
+    });
+}
+
+// MARK: - Border
+
+void Inspector::buildBorder()
+{
+    auto *section = new Section(QStringLiteral("Border"),
+                                QStringLiteral("Laid round the finished print. The picture keeps its shape and is never "
+                                               "cut."), false);
+    m_content->layout()->addWidget(section);
+    auto *controls = new BorderControls;
+    section->body()->addWidget(controls);
+    // none until switched on, and none again when switched off as it starts
+    PrintBorder none;
+    none.enabled = false;
+    connect(controls, &BorderControls::borderChanged, this, [this, none](const PrintBorder &b) {
+        edit([&](Recipe &r) { r.border = b == none ? std::nullopt : std::optional(b); });
+    });
+    m_refreshers.push_back([this, controls, none] {
+        controls->setBorder(m_doc.recipe().border.value_or(none), m_doc.filePath());
     });
 }
 

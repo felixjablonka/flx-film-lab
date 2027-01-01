@@ -95,6 +95,14 @@ long long captureTimeWithLibRaw(const std::string &path)
     return static_cast<long long>(raw->imgdata.other.timestamp);
 }
 
+std::pair<std::string, std::string> cameraWithLibRaw(const std::string &path)
+{
+    auto raw = std::make_unique<LibRaw>();
+    if (raw->open_file(fsPath(path).c_str()) != LIBRAW_SUCCESS)
+        return {};
+    return {raw->imgdata.idata.make, raw->imgdata.idata.model};
+}
+
 // Formats LibRaw identifies that none of the decoders here read, refused
 // before unpacking with what to do instead: Nikon's High Efficiency RAW (HE,
 // HE*), coded in JPEG XS, which no open decoder reads yet (its compression,

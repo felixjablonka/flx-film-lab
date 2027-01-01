@@ -62,6 +62,11 @@ struct LocalMask: Codable, Equatable, Identifiable {
     var grade: Double = 0          // ISO-R points off the frame's grade; negative = harder
     var inverted: Bool = false
     var enabled: Bool = true
+
+    /// The fewest points a polygon has an inside with.
+    static let fewestPoints = 3
+    /// Whether one of its points can go: a polygon's, down to three.
+    var canLosePoint: Bool { shape == .polygon && points.count > Self.fewestPoints }
 }
 
 /// Exposure compensation that fades across the frame, given to the film when
@@ -292,6 +297,19 @@ struct Recipe: Codable, Equatable {
     /// curves, leaves the print as it is.
     var curves: PrintCurves?
 
+    // MARK: Border
+    /// A border round the finished print (`PrintBorder`). `nil` until first
+    /// touched, which is none, as in every recipe saved before there were
+    /// borders. The engine never reads it: `withoutBorder` prints the same.
+    var border: PrintBorder?
+    /// The border to draw: nil when there is none or it is switched off.
+    var shownBorder: PrintBorder? { border.flatMap { $0.enabled ? $0 : nil } }
+    var withoutBorder: Recipe {
+        var r = self
+        r.border = nil
+        return r
+    }
+
     // MARK: Output
     /// Skip the print stage and read the developed film directly, the way a
     /// slide is viewed on a light table. `nil` means follow the stock: a
@@ -322,7 +340,7 @@ struct Recipe: Codable, Equatable {
     /// The recipe a newly opened image starts from: this one's look — film,
     /// paper, how it is printed, the film character and the output — with
     /// everything dialled for one particular frame (exposure, tone, colour,
-    /// masks) back at its default. So are the autos, whatever the last image
+    /// masks, a border) back at its default. So are the autos, whatever the last image
     /// had: Auto Exposure on, Auto Brightness and Auto Contrast off.
     func carryingLook() -> Recipe {
         var r = Recipe()

@@ -33,6 +33,9 @@ public:
     void setValue(double value);    // no signal
     double value() const { return m_value; }
     void setTint(const QColor &tint);
+    // Most of its way for the low values, in steps of that many decimals
+    // (FinerLow).
+    void setFinerLow(int decimals);
     // Its size: the panels' text size when it was made (Theme), or `scale`
     // where it is not in a panel.
     void setScale(double scale);
@@ -56,8 +59,11 @@ protected:
 
 private:
     double valueAt(double x) const;
+    double valueOf(double place) const;     // the value at 0 to 1 of the way, and back
+    double placeOf(double value) const;
     void moveTo(double value);
     double m_low = 0, m_high = 1, m_value = 0;
+    int m_finerDecimals = -1;               // -1: even along its way
     double m_scale;
     QColor m_tint;
     bool m_dragging = false;
@@ -77,6 +83,8 @@ public:
     void setValue(double value);    // no signal
     double value() const { return m_slider->value(); }
     void setHelp(const QString &help);
+    // most of its way for the low values, where a small step matters most
+    void setFinerLow() { m_slider->setFinerLow(m_decimals); }
 
 signals:
     void valueChanged(double value);

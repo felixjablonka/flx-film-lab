@@ -1,8 +1,13 @@
 #pragma once
 
+#include "FrameGeometry.h"
+#include "PrintBorder.h"
+
 #include <QString>
 
 #include <functional>
+#include <optional>
+#include <vector>
 
 // Two names for the same control (ControlVocabulary.swift).
 //
@@ -42,3 +47,29 @@ extern const ControlSpec brightness, printExposure, shadowContrast, highlightCon
 ControlSpec contrast(float softest);
 
 } // namespace controls
+
+// The crop menu's proportions: those a crop is stored with (CropAspect), and
+// 1:1, stored as the custom one of 1 to 1 it is (CropChoice on the Mac).
+// Versions without 1:1 in the menu read it so.
+struct CropChoice {
+    QString name;
+    CropAspect aspect;
+    bool square = false;
+};
+const std::vector<CropChoice> &cropChoices();
+// Which of them the menu shows for a crop. `typing`: Custom was chosen, or its
+// sides are being typed, and it stays Custom while they are the same.
+int cropChoice(const FrameGeometry &geometry, bool typing);
+
+// The border's canvas menu (BorderCanvas on the Mac): as wide on every side,
+// the proportions pictures are most often shown in, or any typed
+// (PrintBorder::canvas).
+struct BorderCanvas {
+    QString name;
+    std::optional<PrintBorder::Proportion> proportion;  // the sides it names; none for Even and Custom
+    bool custom = false;
+};
+const std::vector<BorderCanvas> &borderCanvases();
+// Which of them the menu shows for a border. `typing`: Custom was chosen, or
+// its sides are being typed, and it stays Custom whatever they are.
+int borderCanvas(const PrintBorder &border, bool typing);

@@ -2,10 +2,14 @@
 #include "DisplayColour.h"
 
 #include "Document.h"
+#include "RenderEngine.h"
 #include "Theme.h"
 
+#include <QAction>
+#include <QContextMenuEvent>
 #include <QHBoxLayout>
 #include <QLabel>
+#include <QMenu>
 #include <QMouseEvent>
 #include <QFontMetricsF>
 #include <QPainter>
@@ -13,6 +17,7 @@
 #include <QPushButton>
 
 #include <algorithm>
+#include <array>
 #include <cmath>
 
 namespace {
@@ -142,11 +147,43 @@ QRect Canvas::pictureRect() const
     if (image.isNull())
         return {};
     const QRectF area = QRectF(rect()).adjusted(kPadding, kPadding, -kPadding, -kPadding);
-    const double scale = std::min(area.width() / image.width(), area.height() / image.height());
+    std::pair<double, double> canvas(image.width(), image.height());
+    if (const auto b = border())
+        canvas = b->canvasOf(canvas.first, canvas.second);
+    const double scale = std::min(area.width() / canvas.first, area.height() / canvas.second);
     const QSizeF size(image.width() * scale, image.height() * scale);
     return QRectF(area.center().x() - size.width() / 2, area.center().y() - size.height() / 2, size.width(),
                   size.height())
         .toRect();
+}
+
+std::optional<PrintBorder> Canvas::border() const
+{
+    return m_doc.isCropping() || m_doc.isWholeFrame() ? std::nullopt : m_doc.recipe().shownBorder();
+}
+
+QRect Canvas::paperRect(const PrintBorder &border, const QRect &picture) const
+{
+    const QImage &image = m_doc.displayImage();
+    const auto [w, h] = border.canvasOf(image.width(), image.height());
+    const int across = int(std::lround((w / image.width() - 1) * picture.width() / 2));
+    const int down = int(std::lround((h / image.height() - 1) * picture.height() / 2));
+    return picture.adjusted(-across, -down, across, down);
+}
+
+QColor Canvas::paperColour(const PrintBorder &border)
+{
+    const std::string &space = m_doc.recipe().outputColorSpace;
+    const std::tuple key(border.colour.red, border.colour.green, border.colour.blue, space, displaycolour::generation());
+    if (key != m_paperKey) {
+        const std::array<double, 3> c = border.components(space);
+        QImage one(1, 1, QImage::Format_RGBA64);
+        one.setPixelColor(0, 0, QColor::fromRgbF(float(c[0]), float(c[1]), float(c[2])));
+        one.setColorSpace(outputColorSpace(space));
+        m_paper = displaycolour::toScreen(one).pixelColor(0, 0);
+        m_paperKey = key;
+    }
+    return m_paper;
 }
 
 void Canvas::resizeEvent(QResizeEvent *)
@@ -180,6 +217,8 @@ void Canvas::paintEvent(QPaintEvent *)
 
     if (!image.isNull()) {
         const QRect target = pictureRect();
+        const std::optional<PrintBorder> border = this->border();
+        const QRect paper = border ? paperRect(*border, target) : target;
         // a contact shadow, lighter on a light surround, so the frame reads as an edge
         const int radius = light ? 10 : 18;
         const double strength = light ? 0.22 : 0.5;
@@ -188,8 +227,10 @@ void Canvas::paintEvent(QPaintEvent *)
         for (int i = image.hasAlphaChannel() ? 0 : radius; i > 0; i -= 2) {
             const double a = strength * (1.0 - double(i) / radius) * 2.0 / radius * 2.5;
             p.setBrush(QColor::fromRgbF(0, 0, 0, std::min(a, 1.0)));
-            p.drawRoundedRect(QRectF(target).adjusted(-i * 0.6, -i * 0.6 + 5, i * 0.6, i * 0.6 + 5), i * 0.6, i * 0.6);
+            p.drawRoundedRect(QRectF(paper).adjusted(-i * 0.6, -i * 0.6 + 5, i * 0.6, i * 0.6 + 5), i * 0.6, i * 0.6);
         }
+        if (border)
+            p.fillRect(paper, paperColour(*border));
         // the frame scaled once to the pixels it fills, with a good filter
         const qreal dpr = devicePixelRatioF();
         const QSize pixels = (QSizeF(target.size()) * dpr).toSize();
@@ -372,20 +413,11 @@ void Canvas::mousePressEvent(QMouseEvent *e)
         return;
     }
     if (!m_doc.isCropping() && e->button() == Qt::LeftButton && !m_doc.displayImage().isNull()) {
-        // the nearest of the selected item's handles, within reach
-        const std::vector<PointD> handles = selectedHandles();
-        double best = 13.5;
-        for (size_t i = 0; i < handles.size(); ++i) {
-            const QPointF h = toView(handles[i]);
-            const double d = std::hypot(h.x() - e->position().x(), h.y() - e->position().y());
-            if (d < best) {
-                best = d;
-                m_handle = int(i);
-            }
-        }
-        if (m_handle >= 0) {
+        m_handle = handleAt(e->position());
+        m_adding = m_handle < 0 ? addingDotAt(e->position()) : std::nullopt;
+        if (m_handle >= 0 || m_adding) {
             m_handleStart = e->position();
-            m_handleOrigin = handles;
+            m_handleOrigin = selectedHandles();
             setCursor(Qt::ClosedHandCursor);
         }
         return;
@@ -400,7 +432,7 @@ void Canvas::mousePressEvent(QMouseEvent *e)
 
 void Canvas::mouseMoveEvent(QMouseEvent *e)
 {
-    if (originalShowing() && !m_loupeGrab && m_handle < 0 && m_drag.part == Part::None) {
+    if (originalShowing() && !m_loupeGrab && m_handle < 0 && !m_adding && m_drag.part == Part::None) {
         unsetCursor();
         return;
     }
@@ -411,21 +443,37 @@ void Canvas::mouseMoveEvent(QMouseEvent *e)
                                 (at.y() - target.top()) / std::max(target.height(), 1)));
         return;
     }
-    if (m_handle >= 0) {
+    if (m_handle >= 0 || m_adding) {
         // the handle moves by the drag, not to the cursor
         const QPointF shift = e->position() - m_handleStart;
-        auto dragged = [&](PointD p) { return fromView(toView(p) + shift); };
+        auto dragged = [&](PointD p) { return shift.isNull() ? p : fromView(toView(p) + shift); };
         Recipe r = m_doc.recipe();
         const std::string &id = m_doc.selected();
+        if (m_adding) {
+            // a click on a dot adds nothing: it is a point once it is dragged,
+            // and then a handle like the others
+            if (std::hypot(shift.x(), shift.y()) < 3)
+                return;
+            for (LocalMask &m : r.masks) {
+                if (m.id != id || handlesOf(m).size() != m_handleOrigin.size() || m_adding->after >= m.points.size())
+                    continue;
+                m_handle = int(m_adding->after) + 1;
+                m.points.insert(m.points.begin() + m_handle, m_adding->at);
+                m_handleOrigin = handlesOf(m);
+            }
+            m_adding.reset();
+            if (m_handle < 0)
+                return;
+        }
         for (LocalMask &m : r.masks) {
-            if (m.id != id || m.points.size() != m_handleOrigin.size())
+            if (m.id != id || handlesOf(m).size() != m_handleOrigin.size())
                 continue;
-            if (m.shape == MaskShape::Oval && m_handle == 0) {
-                // an oval's axes go with its centre, so it moves rather than reshapes
-                const PointD moved = dragged(m_handleOrigin[0]);
+            if (m_handle == wholeHandle(m)) {
+                // an oval's axes go with its centre, so it moves rather than
+                // reshapes, and a polygon's points with its middle
+                const PointD held = m_handleOrigin[size_t(m_handle)], moved = dragged(held);
                 for (size_t j = 0; j < m.points.size(); ++j)
-                    m.points[j] = {m_handleOrigin[j].x + moved.x - m_handleOrigin[0].x,
-                                   m_handleOrigin[j].y + moved.y - m_handleOrigin[0].y};
+                    m.points[j] = {m_handleOrigin[j].x + moved.x - held.x, m_handleOrigin[j].y + moved.y - held.y};
             } else {
                 m.points[size_t(m_handle)] = dragged(m_handleOrigin[size_t(m_handle)]);
             }
@@ -467,13 +515,8 @@ void Canvas::mouseMoveEvent(QMouseEvent *e)
         return;
     }
     if (!m_doc.isCropping()) {
-        // over a handle, the cursor says it can be dragged
-        bool over = false;
-        for (const PointD &h : selectedHandles()) {
-            const QPointF v = toView(h);
-            over = over || std::hypot(v.x() - e->position().x(), v.y() - e->position().y()) < 13.5;
-        }
-        if (over)
+        // over a handle or a dot, the cursor says it can be dragged
+        if (handleAt(e->position()) >= 0 || addingDotAt(e->position()))
             setCursor(Qt::OpenHandCursor);
         else
             unsetCursor();
@@ -511,8 +554,9 @@ void Canvas::mouseReleaseEvent(QMouseEvent *e)
         setCursor(Qt::OpenHandCursor);
         return;
     }
-    if (m_handle >= 0) {
+    if (m_handle >= 0 || m_adding) {
         m_handle = -1;
+        m_adding.reset();
         m_handleOrigin.clear();
         setCursor(Qt::OpenHandCursor);
         return;
@@ -536,6 +580,37 @@ void Canvas::mouseReleaseEvent(QMouseEvent *e)
         m_doc.editGeometry([&](FrameGeometry &g, PointD f) { g.setCrop(*rect, f); });
     }
     update();
+}
+
+// A double-click on a polygon's point removes it; anywhere else it is a press
+// like the first, as Qt has it.
+void Canvas::mouseDoubleClickEvent(QMouseEvent *e)
+{
+    const LocalMask *polygon = selectedPolygon();
+    if (polygon && polygon->canLosePoint() && e->button() == Qt::LeftButton && !m_doc.isCropping() && !originalShowing()
+        && !(m_doc.loupeOn() && loupeRect().contains(e->position()))) {
+        const int i = handleAt(e->position());
+        if (i >= 0 && i != wholeHandle(*polygon))
+            return removePoint(polygon->id, size_t(i));
+    }
+    mousePressEvent(e);
+}
+
+// Delete Point, on a polygon's point: off when it has only three.
+void Canvas::contextMenuEvent(QContextMenuEvent *e)
+{
+    const LocalMask *polygon = selectedPolygon();
+    const int i = polygon && m_handle < 0 && !m_adding && !m_doc.isCropping() && !originalShowing()
+            && !(m_doc.loupeOn() && loupeRect().contains(QPointF(e->pos())))
+        ? handleAt(QPointF(e->pos())) : -1;
+    if (i < 0 || i == wholeHandle(*polygon))
+        return QWidget::contextMenuEvent(e);
+    const std::string id = polygon->id;     // the menu runs the app while it is open
+    QMenu menu(this);
+    QAction *remove = menu.addAction(QStringLiteral("Delete Point"));
+    remove->setEnabled(polygon->canLosePoint());
+    if (menu.exec(e->globalPos()) == remove)
+        removePoint(id, size_t(i));
 }
 
 // The crop moved or resized by a drag of (dx, dy) frame pixels, as far as it
@@ -618,9 +693,9 @@ RectD Canvas::dragged(const Hit &h, const RectD &s, double dx, double dy) const
 }
 
 // A crop of `size` at `fixed` along one axis, placed along the other as near
-// `near` as it can be inside the picture, if it fits anywhere. The picture is
+// `middle` as it can be inside the picture, if it fits anywhere. The picture is
 // convex, so the places that fit are one stretch.
-std::optional<RectD> Canvas::place(PointD size, double fixed, bool fixedIsX, double near) const
+std::optional<RectD> Canvas::place(PointD size, double fixed, bool fixedIsX, double middle) const
 {
     const FrameGeometry &g = m_doc.recipe().geometry;
     const PointD f = frame();
@@ -628,7 +703,7 @@ std::optional<RectD> Canvas::place(PointD size, double fixed, bool fixedIsX, dou
     const double span = fixedIsX ? f.y - size.y : f.x - size.x;
     if (span < 0)
         return std::nullopt;
-    const double start = std::clamp(near, 0.0, span);
+    const double start = std::clamp(middle, 0.0, span);
     if (g.contains(rect(start), f))
         return rect(start);
     std::optional<double> inside;
@@ -697,9 +772,25 @@ PointD Canvas::fromView(QPointF v) const
     return {std::clamp(n.x, -0.5, 1.5), std::clamp(n.y, -0.5, 1.5)};
 }
 
-// The selected mask's points, or the selected gradient's two and the one
+// A mask's handles: its points, and after a polygon's the one in its middle.
+std::vector<PointD> Canvas::handlesOf(const LocalMask &m)
+{
+    std::vector<PointD> handles = m.points;
+    if (wholeHandle(m) == int(handles.size()))
+        handles.push_back(maskraster::polygonCentre(m.points));
+    return handles;
+}
+
+int Canvas::wholeHandle(const LocalMask &m)
+{
+    if (m.shape == MaskShape::Polygon && m.points.size() >= LocalMask::kFewestPoints)
+        return int(m.points.size());
+    return m.shape == MaskShape::Oval ? 0 : -1;
+}
+
+// The selected mask's handles, or the selected gradient's two and the one
 // between them; `kinds` 1 for a handle that moves the whole (an oval's
-// centre, a gradient's middle).
+// centre, a polygon's or a gradient's middle).
 std::vector<PointD> Canvas::selectedHandles(std::vector<int> *kinds) const
 {
     const std::string &id = m_doc.selected();
@@ -707,10 +798,11 @@ std::vector<PointD> Canvas::selectedHandles(std::vector<int> *kinds) const
         return {};
     for (const LocalMask &m : m_doc.recipe().masks) {
         if (m.id == id && m.enabled) {
+            const std::vector<PointD> handles = handlesOf(m);
             if (kinds)
-                for (size_t i = 0; i < m.points.size(); ++i)
-                    kinds->push_back(m.shape == MaskShape::Oval && i == 0 ? 1 : 0);
-            return m.points;
+                for (size_t i = 0; i < handles.size(); ++i)
+                    kinds->push_back(int(i) == wholeHandle(m) ? 1 : 0);
+            return handles;
         }
     }
     for (const ExposureGradient &g : m_doc.recipe().gradients) {
@@ -729,13 +821,81 @@ std::vector<PointD> Canvas::selectedHandles(std::vector<int> *kinds) const
     return {};
 }
 
+int Canvas::handleAt(QPointF at) const
+{
+    const std::vector<PointD> handles = selectedHandles();
+    double best = 13.5;
+    int nearest = -1;
+    for (size_t i = 0; i < handles.size(); ++i) {
+        const QPointF h = toView(handles[i]);
+        const double d = std::hypot(h.x() - at.x(), h.y() - at.y());
+        if (d < best) {
+            best = d;
+            nearest = int(i);
+        }
+    }
+    return nearest;
+}
+
+const LocalMask *Canvas::selectedPolygon() const
+{
+    if (m_doc.maskLinesHidden() || m_doc.displayImage().isNull())
+        return nullptr;
+    for (const LocalMask &m : m_doc.recipe().masks)
+        if (m.id == m_doc.selected() && m.enabled && m.shape == MaskShape::Polygon)
+            return &m;
+    return nullptr;
+}
+
+// Not between two points so close that their own handles meet.
+std::vector<Canvas::AddingDot> Canvas::addingDots() const
+{
+    std::vector<AddingDot> dots;
+    const LocalMask *polygon = selectedPolygon();
+    if (!polygon)
+        return dots;
+    const std::vector<PointD> middles = maskraster::polygonMiddles(polygon->points);
+    for (size_t i = 0; i < middles.size(); ++i) {
+        const QPointF d = toView(polygon->points[(i + 1) % middles.size()]) - toView(polygon->points[i]);
+        if (std::hypot(d.x(), d.y()) > 44)
+            dots.push_back({i, middles[i]});
+    }
+    return dots;
+}
+
+std::optional<Canvas::AddingDot> Canvas::addingDotAt(QPointF at) const
+{
+    for (const AddingDot &dot : addingDots()) {
+        const QPointF d = toView(dot.at) - at;
+        if (std::hypot(d.x(), d.y()) < 9.5)
+            return dot;
+    }
+    return std::nullopt;
+}
+
+void Canvas::removePoint(const std::string &id, size_t index)
+{
+    Recipe r = m_doc.recipe();
+    for (LocalMask &m : r.masks) {
+        if (m.id != id || !m.canLosePoint() || index >= m.points.size())
+            continue;
+        m.points.erase(m.points.begin() + std::ptrdiff_t(index));
+        m_handle = -1;                      // the points after it go by other numbers now
+        m_handleOrigin.clear();
+        m_doc.setRecipe(r);
+        return;
+    }
+}
+
 void Canvas::paintMasks(QPainter &p)
 {
     const Recipe &r = m_doc.recipe();
     // hidden, to see the print without them: they still act
     if ((r.masks.empty() && r.gradients.empty()) || m_doc.maskLinesHidden())
         return;
-    const bool light = m_surround == Surround::White;
+    // beside a border, what it is, not the surround
+    const auto border = this->border();
+    const bool light = border ? border->isLight() : m_surround == Surround::White;
     const QRect picture = pictureRect();
     const double reach = std::max(picture.width(), picture.height()) * 2;
     const std::string &selected = m_doc.selected();
@@ -773,10 +933,11 @@ void Canvas::paintMasks(QPainter &p)
         for (const PointD &q : m.points)
             pts.push_back(toView(q));
         QPainterPath path;
-        if (m.shape == MaskShape::Polygon && pts.size() >= 3) {
+        if (m.shape == MaskShape::Polygon && pts.size() >= LocalMask::kFewestPoints) {
+            // the mask's own edge, which bows out between its points
             path.moveTo(pts[0]);
-            for (size_t i = 1; i < pts.size(); ++i)
-                path.lineTo(pts[i]);
+            for (const PointD &q : maskraster::polygonOutline(m.points))
+                path.lineTo(toView(q));
             path.closeSubpath();
         } else if (m.shape == MaskShape::Oval && pts.size() >= 3) {
             const QPointF c = pts[0], u = pts[1] - c, v = pts[2] - c;
@@ -832,6 +993,11 @@ void Canvas::paintMasks(QPainter &p)
         stroke(across(a, b, b), g.id == selected, true);
     }
     p.setClipping(false);
+    // where another point can be had, under the points there are
+    p.setPen(QPen(theme::accent(), 1.2));
+    p.setBrush(QColor(255, 255, 255, 230));
+    for (const AddingDot &dot : addingDots())
+        p.drawEllipse(toView(dot.at), 3.5, 3.5);
     std::vector<int> kinds;
     const std::vector<PointD> handles = selectedHandles(&kinds);
     for (size_t i = 0; i < handles.size(); ++i) {

@@ -40,6 +40,11 @@ final class ClipModel: ObservableObject {
     /// The sheet that sets HEVC's own data rate, which the toolbar asks for.
     @Published var showsDataRateSheet = false
     @Published private(set) var exportProgress: Double?
+    /// The clip on screen being exported, alone: no batch.
+    @Published private(set) var singleExport: FolderBrowser.BatchProgress? {
+        didSet { awake.isOn = singleExport != nil }
+    }
+    private let awake = StayAwake()
     /// How the frame on screen is being read, as the inspector reports it.
     @Published private(set) var reading: FramePipeline.Reading?
     @Published private(set) var drawMilliseconds: Double = 0
@@ -622,7 +627,59 @@ final class ClipModel: ObservableObject {
             histories[url] = nil
             openedWith[url] = nil
         }
-        browser.remove(duplicates: doomed)
+        browser.remove(doomed)
+    }
+
+    /// Delete Rejected, once confirmed: the rejected clips to the Trash with
+    /// the looks beside them, the rejected duplicates of clips that stay
+    /// deleted, as in Stills (`DocumentModel.deleteRejected`).
+    func deleteRejected(_ plan: RejectedPlan) async -> [String] {
+        guard browser.batch == nil, !isExporting, browser.deleting == 0 else { return [] }
+        recordCurrent()
+        playback.pause()
+        browser.deleting = plan.files.count
+        let outcome = await library.trash(plan.files)
+        browser.deleting = 0
+        let files = Set(outcome.gone)
+        let gone = Set(browser.items.map(\.url).filter { files.contains($0.itemFile) })
+        for url in Set(edits.keys).union(openedWith.keys).union(histories.keys) where files.contains(url.itemFile) {
+            edits[url] = nil
+            histories[url] = nil
+            openedWith[url] = nil
+        }
+        for file in files { highlights[file] = nil }
+        if let leaving = browser.current ?? item, files.contains(leaving.itemFile) {
+            if let next = browser.survivor(of: leaving, leaving: gone.union(plan.duplicates)) {
+                browser.selection = [next]
+                open(next)
+            } else {
+                closeClip()
+            }
+        }
+        browser.remove(gone)
+        deleteDuplicates(plan.duplicates)
+        return outcome.failed.map { "\($0.file.itemName): \($0.reason)" }
+    }
+
+    /// No clip on screen, as at launch: the last one's file has gone.
+    private func closeClip() {
+        recordTask?.cancel()
+        meterTask?.cancel()
+        isMetering = false
+        playback.unload()
+        _ = history.swap(for: .init())
+        // the look stays for the next clip, which opens with it afresh
+        item = nil
+        clip = nil
+        browser.current = nil
+        frame = nil
+        reading = nil
+        probeText = nil
+        meteredExposure = nil
+        preview.clear()
+        pushGrainToPreview()
+        errorMessage = nil
+        status = "Open a log clip to begin"
     }
 
     private func pasting(_ grade: MotionLook, onto target: MotionLook) -> MotionLook {
@@ -638,51 +695,56 @@ final class ClipModel: ObservableObject {
     /// another, each graded with its own look, or, never opened, the look on
     /// screen as opening it would give it; each metered for itself, as on
     /// screen, in the format and for the displays the toolbar has chosen.
-    func exportSelected(to folder: URL) {
-        guard browser.batch == nil, !isExporting else { return }
+    /// `start` is where the panel opened, tidied up once done; with sub-folders
+    /// by film or camera it names each clip's own in `folder`.
+    func exportSelected(to folder: URL, start: ExportStart = .init()) {
+        guard browser.batch == nil, !isExporting else { return start.tidy() }
         recordCurrent()
         let urls = browser.selectedForBatch
-        guard !urls.isEmpty else { return }
+        guard !urls.isEmpty else { return start.tidy() }
         playback.pause()
         let onScreen = look
-        var taken = Set<String>()
-        let jobs: [(url: URL, look: MotionLook, target: URL)] = urls.map { url in
+        let jobs: [(url: URL, look: MotionLook, film: String)] = urls.map { url in
             var clipLook = lookToOpen(url)
             clipLook.export = onScreen.export
             let film = (try? PackLibrary.shared.pack(clipLook.recipe.filmStock))?.name ?? clipLook.recipe.filmStock
-            let short = ["Kodak ", "Fujifilm ", "Ilford "].reduce(film) { $0.replacingOccurrences(of: $1, with: "") }
-            let stem = url.exportStem + " " + short
-            var name = stem + ".mov"
-            var n = 2
-            while taken.contains(name.lowercased())
-                    || FileManager.default.fileExists(atPath: folder.appendingPathComponent(name).path) {
-                name = "\(stem) \(n).mov"
-                n += 1
-            }
-            taken.insert(name.lowercased())
-            return (url, clipLook, folder.appendingPathComponent(name))
+            return (url, clipLook, film)
         }
+        let namesCamera = start.each?.subfolder.namesCamera == true
         let cancel = BatchCancel()
         batchCancel = cancel
-        browser.batch = .init(done: 0, total: jobs.count, current: jobs[0].url.itemName, folder: folder)
+        // a clip's work goes by its size: the frames, and how large they are
+        let sizes = jobs.map { Double((try? $0.url.itemFile.resourceValues(forKeys: [.fileSizeKey]).fileSize) ?? 0) }
+        browser.batch = .init(done: 0, total: jobs.count, current: jobs[0].url.itemName, folder: folder,
+                              weights: sizes.contains(0) ? [] : sizes)
         exportProgress = 0
         Task {
-            var failures: [String] = []
+            var failures: [String] = [], taken = Set<String>()
             for (i, job) in jobs.enumerated() {
                 if cancel.isCancelled { break }
-                browser.batch?.done = i
-                browser.batch?.current = job.url.itemName
+                browser.advance(to: i, job.url.itemName)
                 status = "Exporting \(i + 1) of \(jobs.count): \(job.url.itemName)"
                 exportProgress = 0
+                let file = job.url.itemFile
+                let camera = namesCamera ? await Self.camera(of: file) : .init()
+                let into = start.folder(in: folder, film: job.film, camera: camera)
+                let short = ["Kodak ", "Fujifilm ", "Ilford "].reduce(job.film) { $0.replacingOccurrences(of: $1, with: "") }
+                let target = ExportStart.unused(job.url.exportStem + " " + short, " ", "mov", in: into, besides: taken)
+                taken.insert(target.path.lowercased())
                 do {
-                    try await exportClip(job.url.itemFile, look: job.look, to: job.target, cancel: cancel)
+                    let own = into == folder ? .init() : try ExportStart.making(into)
+                    defer { own.tidy() }
+                    try await exportClip(file, look: job.look, to: target, cancel: cancel)
                 } catch ClipExporter.ExportError.cancelled {
                     break
                 } catch {
                     failures.append("\(job.url.itemName): \(error.localizedDescription)")
                 }
             }
+            start.tidy()
             let done = browser.batch?.done ?? 0
+            browser.result = .init(done: done, total: jobs.count, noun: "clip", cancelled: cancel.isCancelled,
+                                   folder: folder, failures: failures)
             browser.batch = nil
             batchCancel = nil
             exportProgress = nil
@@ -769,12 +831,39 @@ final class ClipModel: ObservableObject {
                            codes.x, codes.y, codes.z, (mean - 64) / 876 * 100, stops)
     }
 
-    /// Where Export's panel opens: the clip's folder, or the person's own
-    /// (`ExportDestination`).
-    var exportFolder: URL? { ExportDestination.start(for: clip?.url.deletingLastPathComponent(), .standard) }
+    /// Where Export's panel opens, given to `then`: the clip's folder or the
+    /// person's own, or a sub-folder of it (`FolderBrowser.startExport`).
+    func startExport(then: @escaping @MainActor @Sendable (ExportStart) -> Void) {
+        let clip = clip?.url, tags = self.clip?.camera
+        browser.startExport(from: clip?.deletingLastPathComponent(), item: clip,
+                            one: (filmName, { clip.map { .of(clip: $0, tags: tags ?? .init()) } ?? .init() }), .standard,
+                            slow: { [weak self] in self?.readingDates(true) }) { [weak self] start in
+            self?.readingDates(false)
+            guard self?.clip?.url == clip else { return start.tidy() }
+            then(start)
+        }
+    }
 
-    /// Where Export Selected's opens: the folder on show, or the person's own.
-    var exportSelectedFolder: URL? { ExportDestination.start(for: browser.folder, .standard) }
+    /// Where Export Selected's opens: the folder on show or the person's own,
+    /// or a sub-folder of it.
+    func startSelectedExport(then: @escaping @MainActor @Sendable (ExportStart) -> Void) {
+        browser.startExport(from: browser.folder, item: clip?.url, one: nil, .standard,
+                            slow: { [weak self] in self?.readingDates(true) }) { [weak self] start in
+            self?.readingDates(false)
+            then(start)
+        }
+    }
+
+    /// The camera a clip's file names, for its sub-folder.
+    private nonisolated static func camera(of file: URL) async -> ExportCamera {
+        guard let info = try? await ClipInfo.load(file) else { return .init() }
+        return .of(clip: file, tags: info.camera)
+    }
+
+    private func readingDates(_ reading: Bool) {
+        let words = "Reading when the folder's first clip was taken…"
+        if reading { status = words } else if status == words { status = clip?.summary ?? "" }
+    }
 
     var suggestedExportName: String {
         let stem = item?.exportStem ?? "FLX Film Lab"
@@ -782,9 +871,13 @@ final class ClipModel: ObservableObject {
         return "\(stem) \(film).mov"
     }
 
-    func export(to url: URL) {
-        guard let clip, !isExporting else { return }
+    /// The clip on screen, graded, to `url`; `start` is where the panel opened,
+    /// tidied up once done.
+    func export(to url: URL, start: ExportStart = .init()) {
+        guard let clip, !isExporting else { return start.tidy() }
         playback.pause()
+        browser.result = nil
+        singleExport = .init(done: 0, total: 1, current: url.lastPathComponent, folder: url.deletingLastPathComponent())
         exportProgress = 0
         var look = self.look
         look.recipe = effectiveRecipe
@@ -809,14 +902,19 @@ final class ClipModel: ObservableObject {
                     })
                 let rate = await Self.dataRate(of: url).map { ", \(ExportSettings.rate($0))" } ?? ""
                 status = "Exported \(url.lastPathComponent): \(look.export.title)\(rate)"
+                browser.result = .init(title: "Exported \(url.lastPathComponent)", folder: url.deletingLastPathComponent())
             } catch ClipExporter.ExportError.cancelled {
                 status = "Export cancelled"
             } catch {
                 errorMessage = error.localizedDescription
                 status = clip.summary
+                browser.result = .init(title: "\(url.lastPathComponent) could not be exported", folder: url.deletingLastPathComponent(),
+                                       failures: [error.localizedDescription])
             }
             exportProgress = nil
+            singleExport = nil
             self.exporter = nil
+            start.tidy()
         }
     }
 

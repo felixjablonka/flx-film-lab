@@ -1,6 +1,9 @@
 #pragma once
 
+#include "ExportProgress.h"
+#include "ExportSubfolder.h"
 #include "ImageLibrary.h"
+#include "Rejects.h"
 #include "RenderEngine.h"
 
 #include <QObject>
@@ -45,11 +48,7 @@ public:
         bool operator==(const Item &) const = default;
     };
     // The batch export under way.
-    struct Batch {
-        int done = 0, total = 0;
-        QString current, folder;
-        bool operator==(const Batch &) const = default;
-    };
+    using Batch = ExportProgress;
 
     FolderBrowser(Kind kind, const AppData &data, QObject *parent = nullptr);
     ~FolderBrowser() override;
@@ -80,6 +79,26 @@ public:
     void setHasCopiedSettings(bool copied);
     const std::optional<Batch> &batch() const { return m_batch; }
     void setBatch(std::optional<Batch> batch);
+    // The batch is at its `done`th, `current`.
+    void advanceBatch(int done, const QString &current);
+    // How the last export ended, until the next begins.
+    const std::optional<ExportResult> &result() const { return m_result; }
+    void setResult(std::optional<ExportResult> result);
+    // How many files are on their way to the Recycle Bin (Delete Rejected).
+    int deleting() const { return m_deleting; }
+    void setDeleting(int files);
+    // How many of the folder are rejects, whatever the filter shows.
+    int rejects() const;
+    // The folder in one line, for the heads of the sidebar and the grid:
+    // how many listed, picked and rejected.
+    QString summary() const;
+    // What Delete Rejected would do: the whole folder's rejects, not the
+    // selection's alone.
+    RejectedPlan rejectedPlan() const;
+    // What to show in the place of `path` once `gone` are off the list: the
+    // next after it that stays, else the nearest before it, of those the
+    // filter shows, else of all. None when nothing stays.
+    std::optional<QString> survivor(const QString &path, const std::set<QString> &gone) const;
     // Save Settings Beside Images (ImageLibrary).
     bool savesSidecars() const;
     void setSavesSidecars(bool on);
@@ -114,8 +133,23 @@ public:
     std::vector<QString> selectedForBatch() const;
     // How many of the selection are rejects, which batch actions leave out.
     int selectedRejects() const;
+    // What Export in the toolbar writes: with several selected, this many of
+    // them, the rejects left out; else none, the one on screen. The grid shows
+    // no one picture, so there the one selected is meant, even alone, and
+    // never one left open in the editor behind it.
+    std::optional<int> exportTarget(bool inGrid) const;
+    // Whether Export there asks which is meant: those selected, or only the one
+    // on screen among them. Not where that is the same one, and not in the
+    // grid, which shows no one picture.
+    bool exportAsks(bool inGrid) const;
     // The picture `offset` places from `path` among those listed.
     std::optional<QString> neighbour(const QString &path, int offset) const;
+    // Where `offset` places from `path` is among those listed, which may be
+    // past either end; none if the folder has no such picture. One the filter
+    // has just left out, rejected under No Rejects, is stepped from where it
+    // was: the next listed after it has moved up into its place, and is one
+    // step on; a row up or down is counted from there.
+    std::optional<int> place(const QString &path, int offset) const;
 
     void show(const QString &folder, std::vector<Item> items, const std::map<QString, ImageLibrary::Record> &records);
     void setFlag(std::optional<Flag> flag, const QString &path);
@@ -123,8 +157,9 @@ public:
     // A duplicate just made (Duplicates.h): listed after its file and the
     // file's other duplicates, with the flag and the settings it was given.
     void addDuplicate(const QString &item, std::optional<Flag> flag, bool edited);
-    // Duplicates deleted: out of the list, the selection and the flags.
-    void removeDuplicates(const std::set<QString> &items);
+    // Duplicates deleted, or files gone to the Recycle Bin with theirs: out
+    // of the list, the selection and the flags.
+    void remove(const std::set<QString> &items);
 
     // One spelling for each file: absolute, cleaned, with its folders and
     // its name as the disk spells them, so the same picture reached from the
@@ -141,6 +176,30 @@ public:
     // second), a movie's creation time from its header, and for a file with
     // neither, when the file was made. Read side by side.
     static std::map<QString, qint64> shotDates(const std::vector<QString> &paths, Kind kind);
+    // The days the first and the last of `files` were shot, a folder's, for a
+    // sub-folder named after them (ExportSubfolder): a picture's as its camera's
+    // clock had it, a clip's here. A file OneDrive keeps only in the cloud goes
+    // by when it was made: reading it would wait for its download.
+    static std::pair<QDate, QDate> shotDays(const std::vector<QString> &files, Kind kind);
+    // Whether only the file's name and size are on this PC (a Mac's iCloud's too).
+    static bool isInCloudOnly(const QString &path);
+    // The camera a picture was taken with, from its file, by LibRaw.
+    static ExportCamera pictureCamera(const QString &path);
+    // What startExport is to name a sub-folder after for one picture or clip:
+    // its film, and how to read its camera.
+    struct One {
+        QString film;
+        std::function<ExportCamera()> camera;
+    };
+    // Where the dialog of an export from `source` opens: the folder Settings
+    // has exports start in, or the sub-folder of it that they name
+    // (ExportDestination, ExportSubfolder), made if it is not there. Where the
+    // name needs the day the folder's first picture was shot or the camera,
+    // these are read beside the main thread, which goes on drawing but takes no
+    // clicks meanwhile. `item` is what is exported, for a folder with nothing
+    // listed in it; without `one`, for Export Selected, each finds its own
+    // sub-folder (ExportStart::folderIn).
+    ExportStart startExport(const QString &source, const QString &item, const std::optional<One> &one);
     // A movie's creation time from its movie header (moov's mvhd), as
     // AVFoundation reads it on the Mac; none where there is none.
     static std::optional<qint64> movieDate(const QString &path);
@@ -154,10 +213,14 @@ signals:
     void rowsChanged();
     // The selection, or the picture on screen.
     void selectionChanged();
-    // The batch, Paste's state, the sidecar preference: the footer and the menu.
+    // The batch and how it ended, Paste's state, the sidecar preference, files
+    // on their way to the bin: the head, the footer, the menu and the toolbar's
+    // Export.
     void stateChanged();
 
 private:
+    // whether the filter shows it
+    bool lists(const QString &path) const;
     // `items` in the order, the dates read that are not yet.
     std::vector<Item> ordered(std::vector<Item> items);
     void applyOrder(Order order);
@@ -165,6 +228,8 @@ private:
     Kind m_kind;
     Order m_order = Order::Name;
     std::map<QString, qint64> m_shotDates;
+    // the days shotDays found for these files, for the next export
+    std::optional<std::pair<std::vector<QString>, std::pair<QDate, QDate>>> m_daysShot;
     QString m_folder;
     std::vector<Item> m_items;
     std::set<QString> m_selection;
@@ -174,6 +239,9 @@ private:
     QString m_current;
     bool m_hasCopied = false;
     std::optional<Batch> m_batch;
+    std::optional<ExportResult> m_result;
+    StayAwake m_awake;
+    int m_deleting = 0;
     std::unique_ptr<ThumbnailStore> m_thumbnails;
     std::unique_ptr<ThumbnailStore> m_gridThumbnails;
     std::shared_ptr<PrintGate> m_printGate;

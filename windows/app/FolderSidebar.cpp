@@ -1,4 +1,5 @@
 #include "FolderSidebar.h"
+#include "PlaceList.h"
 #include "Duplicates.h"
 #include "Icons.h"
 
@@ -21,8 +22,8 @@
 #include <QPainter>
 #include <QPainterPath>
 #include <QProcess>
-#include <QProgressBar>
 #include <QPushButton>
+#include <QScrollBar>
 #include <QStackedWidget>
 #include <QStyledItemDelegate>
 #include <QTimer>
@@ -274,7 +275,7 @@ private:
 
 // The list itself: Qt's own selection (click, Ctrl- and Shift-click, the
 // arrow keys, Ctrl+A), and P, X and U for the flags.
-class SidebarList : public QListView
+class SidebarList : public PlaceList
 {
 public:
     std::function<void(std::optional<ImageLibrary::Flag>)> flag;
@@ -291,7 +292,7 @@ private:
 
 public:
 
-    explicit SidebarList(QWidget *parent = nullptr) : QListView(parent)
+    explicit SidebarList(QWidget *parent = nullptr) : PlaceList(parent)
     {
         setSelectionMode(QAbstractItemView::ExtendedSelection);
         setEditTriggers(QAbstractItemView::NoEditTriggers);
@@ -467,6 +468,13 @@ FolderSidebar::FolderSidebar(FolderBrowser &browser, QWidget *parent)
     };
     delegate->pointer = [this] { return m_list->pointer(); };
     m_list->step = [this](int offset) { emit stepRequested(offset); };
+    m_list->fromLeftOut = [this](int offset) -> std::optional<QModelIndex> {
+        const auto to = m_browser.place(m_browser.current(), offset);
+        if (!to || m_model->rowOf(m_browser.current()) >= 0)
+            return std::nullopt;
+        // past either end by one, the picture on screen stays
+        return m_model->index(std::abs(offset) == 1 ? *to : std::clamp(*to, 0, m_model->rowCount() - 1));
+    };
     column->addWidget(m_list, 1);
     column->addWidget(buildFooter());
     m_pages->addWidget(page);
@@ -544,6 +552,9 @@ QWidget *FolderSidebar::buildHeader()
     m_menu->addAction(QStringLiteral("Show in Explorer"), this, [this] { showInExplorer(m_browser.folder()); });
     m_menu->addSeparator();
     addSortMenu(m_menu, QStringLiteral("Sort By"), m_browser);
+    m_menu->addSeparator();
+    m_deleteRejectedItem = m_menu->addAction(QStringLiteral("Delete Rejected…"), this,
+                                             &FolderSidebar::deleteRejectedRequested);
     auto *gridButton = new QToolButton;
     gridButton->setIcon(icons::icon(icons::Icon::Grid));
     gridButton->setIconSize(QSize(theme::px(16), theme::px(16)));
@@ -569,8 +580,8 @@ QWidget *FolderSidebar::buildHeader()
                                                "QToolButton::menu-indicator { image: none; }")
                                     .arg(theme::px(2))
                                     .arg(theme::px(5)));
-    m_menuButton->setToolTip(QStringLiteral("Open another folder, show this one in Explorer, or sort its %1s by file "
-                                            "name or by the date they were shot.")
+    m_menuButton->setToolTip(QStringLiteral("Open another folder, show this one in Explorer, sort its %1s by file "
+                                            "name or by the date they were shot, or delete the rejected ones.")
                                  .arg(m_browser.noun()));
     row->addWidget(m_menuButton);
     column->addLayout(row);
@@ -587,7 +598,28 @@ QWidget *FolderSidebar::buildHeader()
     tiny.setPixelSize(theme::px(10));
     m_summary->setFont(tiny);
     m_summary->setStyleSheet(QStringLiteral("color: %1;").arg(theme::secondary().name()));
-    column->addWidget(m_summary);
+    m_summary->setSizePolicy(QSizePolicy::Ignored, QSizePolicy::Preferred);
+    auto *foot = new QHBoxLayout;
+    foot->setSpacing(theme::px(4));
+    foot->addWidget(m_summary, 1);
+    m_deleteRejected = new QToolButton;
+    m_deleteRejected->setObjectName(QStringLiteral("deleteRejected"));
+    m_deleteRejected->setIcon(icons::icon(icons::Icon::Bin));
+    m_deleteRejected->setIconSize(QSize(theme::px(14), theme::px(14)));
+    m_deleteRejected->setAutoRaise(true);
+    m_deleteRejected->setCursor(Qt::PointingHandCursor);
+    m_deleteRejected->setAccessibleName(QStringLiteral("Delete Rejected"));
+    m_deleteRejected->setStyleSheet(QStringLiteral("QToolButton { border: none; padding: 1px; border-radius: %1px; }"
+                                                   "QToolButton:hover { background: #3a3a3a; }")
+                                        .arg(theme::px(4)));
+    // always laid out, seen only with rejects: the list under the head stays
+    // where it is at the first X
+    QSizePolicy kept = m_deleteRejected->sizePolicy();
+    kept.setRetainSizeWhenHidden(true);
+    m_deleteRejected->setSizePolicy(kept);
+    connect(m_deleteRejected, &QToolButton::clicked, this, &FolderSidebar::deleteRejectedRequested);
+    foot->addWidget(m_deleteRejected);
+    column->addLayout(foot);
     return header;
 }
 
@@ -602,36 +634,22 @@ QWidget *FolderSidebar::buildFooter()
     tiny.setPixelSize(theme::px(10));
     const int margin = theme::px(10);
 
-    // the batch under way
-    m_batchBox = new QWidget;
-    auto *batch = new QVBoxLayout(m_batchBox);
-    batch->setContentsMargins(margin, margin, margin, margin);
-    batch->setSpacing(theme::px(4));
-    m_progress = new QProgressBar;
-    m_progress->setTextVisible(false);
-    m_progress->setFixedHeight(theme::px(4));
-    batch->addWidget(m_progress);
-    auto *batchRow = new QHBoxLayout;
-    m_batchLabel = new QLabel;
-    m_batchLabel->setFont(tiny);
-    m_batchLabel->setStyleSheet(QStringLiteral("color: %1;").arg(theme::secondary().name()));
-    m_batchLabel->setSizePolicy(QSizePolicy::Ignored, QSizePolicy::Preferred);
-    batchRow->addWidget(m_batchLabel, 1);
-    auto *stop = new QPushButton(QStringLiteral("Stop"));
-    stop->setFont(theme::panelLabel());
-    stop->setToolTip(QStringLiteral("Stop after the %1 being written now.").arg(m_browser.noun()));
-    connect(stop, &QPushButton::clicked, this, &FolderSidebar::cancelBatchRequested);
-    batchRow->addWidget(stop);
-    batch->addLayout(batchRow);
-    column->addWidget(m_batchBox);
-
-    // several selected
-    m_selectionBox = new QWidget;
-    auto *selection = new QVBoxLayout(m_selectionBox);
-    selection->setContentsMargins(margin, margin, margin, margin);
-    selection->setSpacing(theme::px(6));
-    auto *buttons = new QHBoxLayout;
-    buttons->setSpacing(theme::px(6));
+    // several selected: how many, and Paste to them. Export for them is the
+    // toolbar's (ExportButton), and how far it is
+    auto *row = new QHBoxLayout;
+    row->setContentsMargins(margin, margin, margin, margin);
+    row->setSpacing(theme::px(6));
+    auto *words = new QVBoxLayout;
+    words->setSpacing(theme::px(1));
+    m_selectedLabel = new QLabel;
+    m_selectedLabel->setFont(theme::panelSmall());
+    m_selectedLabel->setStyleSheet(QStringLiteral("color: %1;").arg(theme::secondary().name()));
+    m_rejectsLabel = new QLabel;
+    m_rejectsLabel->setFont(tiny);
+    m_rejectsLabel->setStyleSheet(QStringLiteral("color: %1;").arg(theme::tertiary().name()));
+    words->addWidget(m_selectedLabel);
+    words->addWidget(m_rejectsLabel);
+    row->addLayout(words, 1);
     m_paste = new QPushButton(m_browser.pasteName);
     m_paste->setFont(theme::panelLabel());
     m_paste->setToolTip(m_browser.kind() == FolderBrowser::Kind::Pictures
@@ -640,25 +658,8 @@ QWidget *FolderSidebar::buildFooter()
                             : QStringLiteral("Put the copied look on each clip selected, as Paste Look puts it on the "
                                              "one on screen: each keeps how its own footage is read."));
     connect(m_paste, &QPushButton::clicked, this, &FolderSidebar::pasteToSelectedRequested);
-    m_exportSelected = new QPushButton;
-    m_exportSelected->setFont(theme::panelLabel());
-    m_exportSelected->setToolTip(
-        m_browser.kind() == FolderBrowser::Kind::Pictures
-            ? QStringLiteral("Print each picture selected at full size into a folder, one after another, each with its "
-                             "own settings; a picture never opened gets the look on screen, metered for itself.")
-            : QStringLiteral("Write each clip selected into a folder, one after another, each with its own look; a clip "
-                             "never opened gets the look on screen, metered for itself. In the format chosen in the "
-                             "toolbar."));
-    connect(m_exportSelected, &QPushButton::clicked, this, &FolderSidebar::exportSelectedRequested);
-    buttons->addWidget(m_paste);
-    buttons->addWidget(m_exportSelected);
-    buttons->addStretch(1);
-    selection->addLayout(buttons);
-    m_rejectsLabel = new QLabel;
-    m_rejectsLabel->setFont(tiny);
-    m_rejectsLabel->setStyleSheet(QStringLiteral("color: %1;").arg(theme::secondary().name()));
-    selection->addWidget(m_rejectsLabel);
-    column->addWidget(m_selectionBox);
+    row->addWidget(m_paste);
+    column->addLayout(row);
     return m_footer;
 }
 
@@ -670,51 +671,36 @@ void FolderSidebar::listChanged()
     m_filter->setCurrent(m_browser.filter() == FolderBrowser::Filter::Picks            ? 1
                          : m_browser.filter() == FolderBrowser::Filter::WithoutRejects ? 2
                                                                                         : 0);
+    const int scrolled = m_list->verticalScrollBar()->value();
     m_syncing = true;
     m_model->reload();
     m_syncing = false;
     showSelection();
+    if (m_model->rowOf(m_browser.current()) < 0) {
+        m_list->doItemsLayout();
+        m_list->verticalScrollBar()->setValue(scrolled);
+    }
     stateChanged();
 }
 
 void FolderSidebar::stateChanged()
 {
     // the summary: how many listed, picked and rejected
-    const int all = int(m_browser.items().size()), shown = int(m_browser.shown().size());
-    int picks = 0, rejects = 0;
-    for (const auto &[path, flag] : m_browser.flags())
-        (flag == ImageLibrary::Flag::Pick ? picks : rejects) += 1;
-    QStringList parts{shown == all ? QStringLiteral("%1 %2%3").arg(all).arg(m_browser.noun(), all == 1 ? "" : "s")
-                                   : QStringLiteral("%1 of %2").arg(shown).arg(all)};
-    if (picks > 0)
-        parts << QStringLiteral("%1 picked").arg(picks);
-    if (rejects > 0)
-        parts << QStringLiteral("%1 rejected").arg(rejects);
-    m_summary->setText(parts.join(QStringLiteral(" · ")));
+    m_summary->setText(QFontMetrics(m_summary->font()).elidedText(m_browser.summary(), Qt::ElideRight, theme::px(194)));
+    const int rejects = m_browser.deleting() > 0 ? 0 : m_browser.rejects();
+    m_deleteRejected->setVisible(rejects > 0);
+    m_deleteRejected->setToolTip(QStringLiteral("Delete Rejected: move the %1 to the Recycle Bin. It asks first.")
+                                     .arg(rejects == 1 ? QStringLiteral("rejected ") + m_browser.noun()
+                                                       : QStringLiteral("%1 rejected %2s").arg(rejects).arg(m_browser.noun())));
+    m_deleteRejectedItem->setEnabled(rejects > 0);
 
-    const auto &batch = m_browser.batch();
-    const bool several = m_browser.selection().size() > 1;
-    m_batchBox->setVisible(batch.has_value());
-    m_selectionBox->setVisible(!batch && several);
-    m_footer->setVisible(batch.has_value() || several);
-    if (batch) {
-        m_progress->setRange(0, std::max(batch->total, 1));
-        m_progress->setValue(batch->done);
-        m_batchLabel->setText(QFontMetrics(m_batchLabel->font())
-                                  .elidedText(QStringLiteral("Exporting %1 of %2: %3")
-                                                  .arg(batch->done + 1)
-                                                  .arg(batch->total)
-                                                  .arg(batch->current),
-                                              Qt::ElideMiddle, theme::px(150)));
-    } else if (several) {
-        const int count = int(m_browser.selectedForBatch().size()), rejected = m_browser.selectedRejects();
-        m_paste->setText(m_browser.pasteName);
-        m_paste->setEnabled(m_browser.hasCopiedSettings() && count > 0);
-        m_exportSelected->setText(QStringLiteral("Export %1…").arg(count));
-        m_exportSelected->setEnabled(count > 0);
-        m_rejectsLabel->setVisible(rejected > 0);
-        m_rejectsLabel->setText(QStringLiteral("%1 rejected, left out").arg(rejected));
-    }
+    const int selected = int(m_browser.selection().size()), rejected = m_browser.selectedRejects();
+    m_footer->setVisible(selected > 1);
+    m_selectedLabel->setText(QStringLiteral("%1 selected").arg(selected));
+    m_rejectsLabel->setVisible(rejected > 0);
+    m_rejectsLabel->setText(QStringLiteral("%1 rejected, left out").arg(rejected));
+    m_paste->setText(m_browser.pasteName);
+    m_paste->setEnabled(m_browser.hasCopiedSettings() && selected > rejected);
 }
 
 void FolderSidebar::showSelection()

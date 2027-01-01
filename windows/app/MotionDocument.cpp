@@ -326,7 +326,7 @@ void MotionDocument::open(const QString &given)
     m_isOpening = true;
     emit changed();
     const int id = ++m_clipCounter;
-    runOnEngine([this, path, id] {
+    runOnEngine([this, path, id, closings = m_closings] {
         QString error;
         std::optional<ClipInfo> info;
         try {
@@ -335,7 +335,9 @@ void MotionDocument::open(const QString &given)
         } catch (const std::exception &e) {
             error = QString::fromStdString(e.what());
         }
-        QMetaObject::invokeMethod(this, [this, info, error, path, id] {
+        QMetaObject::invokeMethod(this, [this, info, error, path, id, closings] {
+            if (closings != m_closings)
+                return;
             if (info) {
                 adopt(*info, path, id);
             } else {
@@ -387,7 +389,8 @@ void MotionDocument::adopt(const ClipInfo &info, const QString &path, int id)
     m_time = 0;
     m_probePoint.reset();
     m_probeText.clear();
-    m_audio.setClip(path, info.hasAudio);
+    // a duplicate sounds as its file does
+    m_audio.setClip(duplicates::file(path), info.hasAudio);
     store();
     meter();
     m_error.clear();
@@ -504,10 +507,16 @@ void MotionDocument::meter()
     QPointer<MotionDocument> self(this);
     QThread *worker = QThread::create([self, generation, path, settings, f] {
         std::optional<double> highlight;
+        const QString file = duplicates::file(path);
+        bool stopped = false;
         try {
-            highlight = clipHighlight(duplicates::file(path).toStdString(), settings, f);
+            highlight = clipHighlight(file.toStdString(), settings, f, 9,
+                                      [&] { return stopped = ImageLibrary::isLeaving(file); });
         } catch (const std::exception &) {
         }
+        // on its way to the bin; if it stays, it is opened and metered again
+        if (stopped)
+            return;
         QMetaObject::invokeMethod(qApp, [self, generation, path, settings, highlight] {
             if (self)
                 self->finishMeter(generation, path, settings, highlight);
@@ -688,13 +697,16 @@ QString MotionDocument::suggestedExportName()
     return stem + QLatin1Char(' ') + film + QStringLiteral(".mov");
 }
 
-void MotionDocument::exportTo(const QString &path)
+void MotionDocument::exportTo(const QString &path, const ExportStart &start)
 {
     if (!m_clip || isExporting())
-        return;
+        return start.tidy();
     pause();
     m_exportProgress = 0;
     m_cancelExport = false;
+    m_browser.setResult(std::nullopt);
+    m_singleExport = ExportProgress{0, 1, QFileInfo(path).fileName(), QFileInfo(path).absolutePath()};
+    m_awake.set(true);
     MotionLook look = m_look;
     look.recipe = effectiveRecipe();
     look.effects = effectsAsPrinted(m_look, *m_packs);
@@ -704,7 +716,7 @@ void MotionDocument::exportTo(const QString &path)
     m_status = QStringLiteral("Exporting %1…").arg(name);
     QPointer<MotionDocument> self(this);
     const ExportComment comment = exportComment();
-    QThread *worker = QThread::create([this, self, look, f, source, packs, path, name, comment] {
+    QThread *worker = QThread::create([this, self, look, f, source, packs, path, name, comment, start] {
         QString error, rate;
         std::string encoder;
         bool cancelled = false;
@@ -731,11 +743,19 @@ void MotionDocument::exportTo(const QString &path)
         } catch (const std::exception &e) {
             error = QString::fromStdString(e.what());
         }
+        start.tidy();
         const QString title = QString::fromStdString(look.exportSettings.title());
         QMetaObject::invokeMethod(qApp, [self, error, encoder, cancelled, name, title, rate] {
             if (!self)
                 return;
+            const QString into = self->m_singleExport ? self->m_singleExport->folder : QString();
             self->m_exportProgress.reset();
+            self->m_singleExport.reset();
+            self->m_awake.set(false);
+            if (!cancelled)
+                self->m_browser.setResult(error.isEmpty()
+                                              ? ExportResult{QStringLiteral("Exported %1").arg(name), into, {}}
+                                              : ExportResult{QStringLiteral("%1 could not be exported").arg(name), into, {error}});
             if (cancelled) {
                 self->m_status = QStringLiteral("Export cancelled");
             } else if (!error.isEmpty()) {
@@ -1045,46 +1065,44 @@ void MotionDocument::pasteLookToSelected()
     emit changed();
 }
 
-void MotionDocument::exportSelected(const QString &folder)
+void MotionDocument::exportSelected(const QString &folder, const ExportStart &start)
 {
     if (m_browser.batch() || isExporting())
-        return;
+        return start.tidy();
     recordCurrent();
     const std::vector<QString> paths = m_browser.selectedForBatch();
     if (paths.empty())
-        return;
+        return start.tidy();
     pause();
     struct Job {
-        QString source, target;
+        QString source, film;
         MotionLook look;
     };
     std::vector<Job> jobs;
-    std::set<QString> taken;
     for (const QString &path : paths) {
         MotionLook look = lookToOpen(path);
         look.exportSettings = m_look.exportSettings;
         const ProfilePack *film = tryPack(*m_packs, look.recipe.filmStock);
-        QString filmName = QString::fromStdString(film ? film->name : look.recipe.filmStock);
-        for (const QString &maker : {QStringLiteral("Kodak "), QStringLiteral("Fujifilm "), QStringLiteral("Ilford ")})
-            filmName.remove(maker);
-        const QString stem = duplicates::exportStem(path) + QLatin1Char(' ') + filmName;
-        QString name = stem + QStringLiteral(".mov");
-        for (int n = 2; taken.count(name.toLower()) || QFileInfo::exists(QDir(folder).filePath(name)); ++n)
-            name = QStringLiteral("%1 %2.mov").arg(stem).arg(n);
-        taken.insert(name.toLower());
-        jobs.push_back({path, QDir(folder).filePath(name), look});
+        jobs.push_back({path, QString::fromStdString(film ? film->name : look.recipe.filmStock), look});
     }
     m_cancelExport = false;
     m_exportProgress = 0;
-    m_browser.setBatch(FolderBrowser::Batch{0, int(jobs.size()), QFileInfo(jobs.front().source).fileName(), folder});
+    // a clip's work goes by its size: the frames, and how large they are
+    std::vector<double> sizes;
+    for (const Job &job : jobs)
+        sizes.push_back(double(QFileInfo(duplicates::file(job.source)).size()));
+    if (std::find(sizes.begin(), sizes.end(), 0.0) != sizes.end())
+        sizes.clear();
+    m_browser.setBatch(FolderBrowser::Batch{0, int(jobs.size()), duplicates::name(jobs.front().source), folder, sizes});
     const auto highlights = m_highlights;
     const QString packsDir = m_data.packs;
     QPointer<MotionDocument> self(this);
     const ExportComment comment = exportComment();
-    QThread *worker = QThread::create([this, self, jobs, highlights, packsDir, folder, comment] {
+    QThread *worker = QThread::create([this, self, jobs, highlights, packsDir, folder, comment, start] {
         PackLibrary packs(packsDir);
         SetupBuilder builder(packs);
         QStringList failures;
+        std::set<QString> taken;
         int done = 0;
         bool cancelled = false;
         for (const Job &job : jobs) {
@@ -1096,19 +1114,26 @@ void MotionDocument::exportSelected(const QString &folder)
             QMetaObject::invokeMethod(qApp, [self, done, name, total = int(jobs.size())] {
                 if (!self || !self->m_browser.batch())
                     return;
-                FolderBrowser::Batch b = *self->m_browser.batch();
-                b.done = done;
-                b.current = name;
-                self->m_browser.setBatch(b);
                 self->m_exportProgress = 0;
+                self->m_browser.advanceBatch(done, name);
                 self->m_status = QStringLiteral("Exporting %1 of %2: %3").arg(done + 1).arg(total).arg(name);
                 emit self->statusChanged();
             });
+            ExportStart own;            // its film's or camera's sub-folder
             try {
                 // read in its own format, metered for its stock, every frame graded at full size
                 // a duplicate's clip is its file
                 const QString file = duplicates::file(job.source);
                 const ClipInfo info = readClipInfo(file.toStdString());
+                const QString into = start.folderIn(folder, job.film,
+                                                    start.needsCamera() ? ExportCamera::ofClip(file, info.camera) : ExportCamera());
+                QString filmName = job.film;
+                for (const QString &maker : {QStringLiteral("Kodak "), QStringLiteral("Fujifilm "), QStringLiteral("Ilford ")})
+                    filmName.remove(maker);
+                const QString target = ExportStart::unused(duplicates::exportStem(job.source) + QLatin1Char(' ') + filmName,
+                                                           QStringLiteral(" "), QStringLiteral("mov"), into, taken);
+                if (into != folder)
+                    own = ExportStart::making(into);
                 MotionLook look = job.look;
                 InputSettings settings = look.input;
                 const LogFormat f = look.input.format ? *look.input.format : info.detection().first;
@@ -1126,7 +1151,7 @@ void MotionDocument::exportSelected(const QString &folder)
                 look.effects = effectsAsPrinted(look, packs);
                 look.input = settings;
                 int shown = -1;
-                runClipExport(packsDir, file, job.target, look, f, [this, self, &shown](double p) {
+                runClipExport(packsDir, file, target, look, f, [this, self, &shown](double p) {
                     const int permille = int(p * 1000);
                     if (permille != shown) {
                         shown = permille;
@@ -1140,13 +1165,16 @@ void MotionDocument::exportSelected(const QString &folder)
                     return !m_cancelExport.load();
                 }, comment);
             } catch (const ExportCancelled &) {
+                own.tidy();
                 cancelled = true;
                 break;
             } catch (const std::exception &e) {
                 failures << QStringLiteral("%1: %2").arg(name, QString::fromUtf8(e.what()));
             }
+            own.tidy();
             ++done;
         }
+        start.tidy();
         QMetaObject::invokeMethod(qApp, [self, failures, done, total = int(jobs.size()), cancelled, folder] {
             if (self)
                 self->finishBatch(failures, done, total, cancelled, folder);
@@ -1164,6 +1192,7 @@ void MotionDocument::exportSelected(const QString &folder)
 void MotionDocument::finishBatch(const QStringList &failures, int done, int total, bool cancelled, const QString &folder)
 {
     m_exportProgress.reset();
+    m_browser.setResult(ExportResult::batch(done, total, QStringLiteral("clip"), cancelled, folder, failures));
     m_browser.setBatch(std::nullopt);
     if (cancelled) {
         m_status = QStringLiteral("Export stopped after %1 of %2").arg(done).arg(total);
@@ -1246,6 +1275,111 @@ void MotionDocument::deleteDuplicates(const std::vector<QString> &paths)
         m_histories.erase(item);
         m_openedWith.erase(item);
     }
-    m_browser.removeDuplicates(doomed);
+    m_browser.remove(doomed);
     emit changed();
+}
+
+// MARK: - Delete Rejected
+
+void MotionDocument::deleteRejected(const RejectedPlan &plan, std::function<void(const QStringList &)> done)
+{
+    if (plan.isEmpty() || m_browser.batch() || isExporting() || m_browser.deleting() > 0)
+        return;
+    recordCurrent();
+    pause();
+    m_browser.setDeleting(int(plan.files.size()));
+    // the clip on screen's file is let go of first, its picture staying up:
+    // Windows moves no file that is open
+    const QString onScreen = duplicates::file(m_clipPath);
+    const bool closed = m_clip && std::find(plan.files.begin(), plan.files.end(), onScreen) != plan.files.end();
+    const auto move = [self = QPointer<MotionDocument>(this), plan, closed, done = std::move(done)] {
+        if (!self)
+            return;
+        self->m_library.trash(plan.files, [self, plan, closed, done](const ImageLibrary::Trashed &outcome) {
+            if (!self)
+                return;
+            self->finishDeleting(plan, outcome, closed);
+            QStringList failed;
+            for (const auto &[file, why] : outcome.failed)
+                failed << QStringLiteral("%1: %2").arg(duplicates::name(file), why);
+            if (done)
+                done(failed);
+        });
+    };
+    if (!closed) {
+        move();
+        return;
+    }
+    m_audio.setClip({}, false);
+    runOnEngine([this, move] {
+        m_engine->close();
+        QMetaObject::invokeMethod(this, move, Qt::QueuedConnection);
+    });
+}
+
+void MotionDocument::finishDeleting(const RejectedPlan &plan, const ImageLibrary::Trashed &outcome, bool closed)
+{
+    m_browser.setDeleting(0);
+    const std::set<QString> files(outcome.gone.begin(), outcome.gone.end());
+    const auto went = [&](const QString &item) { return files.count(duplicates::file(item)) > 0; };
+    // in the list as it is by now: another folder may have been opened
+    std::set<QString> gone;
+    for (const FolderBrowser::Item &item : m_browser.items())
+        if (went(item.path))
+            gone.insert(item.path);
+    std::erase_if(m_edits, [&](const auto &e) { return went(e.first); });
+    std::erase_if(m_histories, [&](const auto &e) { return went(e.first); });
+    std::erase_if(m_openedWith, [&](const auto &e) { return went(e.first); });
+    std::erase_if(m_highlights, [&](const auto &e) { return went(e.first); });
+    const QString leaving = m_browser.current().isEmpty() ? m_clipPath : m_browser.current();
+    if (!leaving.isEmpty() && went(leaving)) {
+        std::set<QString> leavingToo = gone;
+        leavingToo.insert(plan.duplicates.begin(), plan.duplicates.end());
+        if (const auto next = m_browser.survivor(leaving, leavingToo)) {
+            m_browser.setSelection({*next});
+            open(*next);
+        } else {
+            closeClip();
+        }
+    } else if (closed && leaving == m_clipPath && !leaving.isEmpty()) {
+        // it could not be moved: its file is opened again
+        open(leaving);
+    }
+    m_browser.remove(gone);
+    deleteDuplicates(plan.duplicates);
+    emit changed();
+}
+
+void MotionDocument::closeClip()
+{
+    // a clip asked for, or being metered, lands nowhere
+    ++m_closings;
+    pause();
+    m_recordTimer.stop();
+    ++m_meterGeneration;
+    m_isMetering = false;
+    m_isOpening = false;
+    m_audio.setClip({}, false);
+    runOnEngine([this] { m_engine->close(); });
+    m_history->swap({});
+    // the look stays for the next clip, which opens with it afresh
+    m_clip.reset();
+    m_clipPath.clear();
+    m_clipID = 0;
+    m_browser.setCurrent({});
+    m_frame.reset();
+    m_image = QImage();
+    m_shown = QImage();
+    m_time = 0;
+    m_viewSize = QSize();
+    m_reading.reset();
+    m_metered.reset();
+    m_probePoint.reset();
+    m_probeText.clear();
+    m_error.clear();
+    m_status = QStringLiteral("Open a log clip to begin");
+    emit changed();
+    emit frameChanged();
+    emit timeChanged();
+    emit statusChanged();
 }

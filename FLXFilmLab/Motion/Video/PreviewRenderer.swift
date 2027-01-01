@@ -94,6 +94,14 @@ final class PreviewRenderer: @unchecked Sendable {
         }
     }
 
+    /// No clip: the surround alone.
+    func clear() {
+        queue.async {
+            self.frame = nil
+            self.draw()
+        }
+    }
+
     func setLUT(_ lut: LookLUT) {
         queue.async {
             self.pipeline.setLUT(lut)

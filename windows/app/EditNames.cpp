@@ -18,9 +18,23 @@ std::string titled(const QString &name)
 }
 
 template<typename T>
-std::string list(const std::vector<T> &a, const std::vector<T> &b, const std::string &noun)
+std::string list(const std::vector<T> &a, const std::vector<T> &b, const std::string &noun, const std::string &same = {})
 {
-    return b.size() > a.size() ? "Add " + noun : (b.size() < a.size() ? "Delete " + noun : noun);
+    return b.size() > a.size() ? "Add " + noun : (b.size() < a.size() ? "Delete " + noun : same.empty() ? noun : same);
+}
+
+// A polygon with a point more, one less, one elsewhere, or all, names it.
+std::string masks(const std::vector<LocalMask> &a, const std::vector<LocalMask> &b)
+{
+    if (a.size() == b.size())
+        for (size_t i = 0; i < a.size(); ++i)
+            if (a[i].id == b[i].id && b[i].shape == MaskShape::Polygon && a[i].points != b[i].points) {
+                size_t moved = 0;
+                for (size_t j = 0; j < std::min(a[i].points.size(), b[i].points.size()); ++j)
+                    moved += a[i].points[j] != b[i].points[j];
+                return list(a[i].points, b[i].points, "Point", moved > 1 ? "Move Mask" : "Move Point");
+            }
+    return list(a, b, "Mask");
 }
 
 std::string shape(const FrameGeometry &a, const FrameGeometry &b)
@@ -103,7 +117,7 @@ std::vector<std::string> recipeChangeNames(const Recipe &a, const Recipe &b, Voc
     add(a.grainEnabled != b.grainEnabled || a.grainAmount != b.grainAmount, "Grain");
     add(a.grainScale != b.grainScale, "Grain Size");
     add(a.glareEnabled != b.glareEnabled || a.glareAmount != b.glareAmount, "Glare");
-    add(a.masks != b.masks, list(a.masks, b.masks, "Mask"));
+    add(a.masks != b.masks, masks(a.masks, b.masks));
     add(a.effects != b.effects, "Bloom & Glow");
     add(a.curves != b.curves, "Curves");
     add(a.scanFilm != b.scanFilm, "Print on Paper");
@@ -112,6 +126,7 @@ std::vector<std::string> recipeChangeNames(const Recipe &a, const Recipe &b, Voc
     add(a.gamutCompress != b.gamutCompress, "Gamut Compression");
     add(a.filmFormat != b.filmFormat, "Film Format");
     add(a.processingTemperature != b.processingTemperature, "Processing Temperature");
+    add(a.border != b.border, "Border");
     return names;
 }
 

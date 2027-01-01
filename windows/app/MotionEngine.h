@@ -30,6 +30,9 @@ public:
     // Read `path`, which becomes clip `id`; the clip shown before stays
     // until then. Throws std::runtime_error.
     ClipInfo open(const QString &path, int id);
+    // Let go of the clip's file, which Windows moves nowhere while it is open;
+    // no frame of it is rendered from then on.
+    void close();
 
     // Everything the frame on screen is made from.
     struct Request {

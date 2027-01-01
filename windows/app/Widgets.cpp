@@ -1,4 +1,5 @@
 #include "Widgets.h"
+#include "FinerLow.h"
 #include "Icons.h"
 
 #include "Theme.h"
@@ -49,6 +50,12 @@ void ValueSlider::setTint(const QColor &tint)
     update();
 }
 
+void ValueSlider::setFinerLow(int decimals)
+{
+    m_finerDecimals = decimals;
+    update();
+}
+
 void ValueSlider::setScale(double scale)
 {
     m_scale = scale;
@@ -74,8 +81,17 @@ double ValueSlider::valueAt(double x) const
 {
     const double thumb = kThumb * m_scale;
     const double span = std::max(1.0, width() - thumb);
-    const double t = std::clamp((x - thumb / 2) / span, 0.0, 1.0);
-    return m_low + t * (m_high - m_low);
+    return valueOf(std::clamp((x - thumb / 2) / span, 0.0, 1.0));
+}
+
+double ValueSlider::valueOf(double place) const
+{
+    return m_finerDecimals >= 0 ? finerlow::value(place, m_low, m_high, m_finerDecimals) : m_low + place * (m_high - m_low);
+}
+
+double ValueSlider::placeOf(double value) const
+{
+    return m_finerDecimals >= 0 ? finerlow::place(value, m_low, m_high) : (value - m_low) / (m_high - m_low);
 }
 
 void ValueSlider::moveTo(double value)
@@ -94,7 +110,7 @@ void ValueSlider::paintEvent(QPaintEvent *)
     p.setRenderHint(QPainter::Antialiasing);
     const double thumb = kThumb * m_scale, groove = 3 * m_scale;
     const double span = std::max(1.0, width() - thumb);
-    const double t = (m_value - m_low) / (m_high - m_low);
+    const double t = placeOf(m_value);
     const double cy = height() / 2.0;
     const double x = thumb / 2 + t * span;
     const QColor fill = !isEnabled() ? theme::tertiary() : m_tint.isValid() ? m_tint : theme::accent();
@@ -142,12 +158,19 @@ void ValueSlider::mouseDoubleClickEvent(QMouseEvent *e)
 
 void ValueSlider::keyPressEvent(QKeyEvent *e)
 {
-    const double step = (m_high - m_low) / (e->modifiers() & Qt::ShiftModifier ? 10 : 100);
+    // a hundredth of the way, or a tenth; on a finer one at least a step
+    const auto move = [&](int direction) {
+        const double way = direction * (e->modifiers() & Qt::ShiftModifier ? 0.1 : 0.01);
+        if (m_finerDecimals < 0)
+            return moveTo(m_value + way * (m_high - m_low));
+        const double to = valueOf(std::clamp(placeOf(m_value) + way, 0.0, 1.0)), least = std::pow(10.0, -m_finerDecimals);
+        moveTo(std::abs(to - m_value) < least / 2 ? m_value + direction * least : to);
+    };
     switch (e->key()) {
     case Qt::Key_Left:
-    case Qt::Key_Down: moveTo(m_value - step); break;
+    case Qt::Key_Down: move(-1); break;
     case Qt::Key_Right:
-    case Qt::Key_Up: moveTo(m_value + step); break;
+    case Qt::Key_Up: move(1); break;
     case Qt::Key_Home: moveTo(m_low); break;
     case Qt::Key_End: moveTo(m_high); break;
     default: QWidget::keyPressEvent(e);

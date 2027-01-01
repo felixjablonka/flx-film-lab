@@ -132,3 +132,50 @@ const ControlSpec maskContrast = linear(
     "It changes the area's contrast without moving its brightness.");
 
 } // namespace controls
+
+const std::vector<CropChoice> &cropChoices()
+{
+    static const std::vector<CropChoice> all = [] {
+        std::vector<CropChoice> out;
+        for (CropAspect a : cropAspects()) {
+            if (a == CropAspect::Panoramic)
+                out.push_back({QStringLiteral("1:1"), CropAspect::Custom, true});
+            out.push_back({QString::fromStdString(cropAspectName(a)), a});
+        }
+        return out;
+    }();
+    return all;
+}
+
+int cropChoice(const FrameGeometry &geometry, bool typing)
+{
+    const bool square = !typing && geometry.aspect == CropAspect::Custom && geometry.customWidth == geometry.customHeight;
+    const auto &all = cropChoices();
+    for (size_t i = 0; i < all.size(); ++i)
+        if (all[i].aspect == geometry.aspect && all[i].square == square)
+            return int(i);
+    return 0;
+}
+
+const std::vector<BorderCanvas> &borderCanvases()
+{
+    static const std::vector<BorderCanvas> all = [] {
+        std::vector<BorderCanvas> out{{QStringLiteral("Even all round"), std::nullopt}};
+        for (const auto &[w, h] : {std::pair(1, 1), {4, 5}, {5, 4}, {2, 3}, {3, 2}, {9, 16}, {16, 9}})
+            out.push_back({QStringLiteral("%1:%2").arg(w).arg(h), PrintBorder::Proportion{double(w), double(h)}});
+        out.push_back({QStringLiteral("Custom"), std::nullopt, true});
+        return out;
+    }();
+    return all;
+}
+
+int borderCanvas(const PrintBorder &border, bool typing)
+{
+    if (!border.canvas)
+        return 0;
+    const auto &all = borderCanvases();
+    for (size_t i = 0; i < all.size(); ++i)
+        if (typing ? all[i].custom : all[i].proportion == border.canvas)
+            return int(i);
+    return int(all.size()) - 1;
+}

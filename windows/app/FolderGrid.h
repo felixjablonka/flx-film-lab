@@ -9,6 +9,7 @@
 
 class QLabel;
 class QListView;
+class QPushButton;
 class QSlider;
 class Segmented;
 class GridModel;
@@ -48,6 +49,8 @@ signals:
     // a cell's button, on a picture not in the selection: that picture alone
     void flagPathRequested(const QString &path, std::optional<ImageLibrary::Flag> flag);
     void duplicateRequested(const std::vector<QString> &paths);
+    // the folder's rejects to the Recycle Bin, once confirmed (Rejects.h)
+    void deleteRejectedRequested();
 
 protected:
     void showEvent(QShowEvent *event) override;
@@ -57,6 +60,10 @@ protected:
 private:
     QWidget *buildHead();
     void listChanged();
+    // the picture the keys move from, or, once it is gone from the folder, the
+    // nearest one still listed, so culling goes on where it was; one the
+    // filter leaves out is still the one selected, and moved from (m_leftOut)
+    void stayInPlace(const QString &was, const std::vector<QString> &before);
     void stateChanged();
     void layoutCells();
     // the browser's selection into the list's, and the list's into the browser's
@@ -67,11 +74,13 @@ private:
 
     FolderBrowser &m_browser;
     QLabel *m_folderName, *m_summary;
+    QPushButton *m_deleteRejected;
     Segmented *m_filter;
     QSlider *m_size;
     GridModel *m_model;
     GridDelegate *m_delegate;
     GridList *m_list;
+    QString m_leftOut;
     int m_cellWidth = 0;
     bool m_syncing = false;
 };

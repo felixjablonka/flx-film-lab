@@ -23,7 +23,7 @@ cd "$(dirname "$0")"
 
 APP_NAME="FLX Film Lab"
 # The version a release is built as; the release workflow sets it from the tag.
-VERSION="${VERSION:-2.5.1}"
+VERSION="${VERSION:-2.6.0}"
 # The binary inside the bundle, which refuse_if_running looks for.
 EXECUTABLE="FLXFilmLab"
 # The oldest macOS this is built to run on, on Apple Silicon only (since 1.1.2;
@@ -52,6 +52,7 @@ ENGINE_SOURCES=(
   FLXFilmLab/Model/ExportDestination.swift
   FLXFilmLab/Model/PrintCurves.swift
   FLXFilmLab/Model/FrameGeometry.swift
+  FLXFilmLab/Model/PrintBorder.swift
   FLXFilmLab/Engine/FilmMath.swift
   FLXFilmLab/Engine/ToneCurve.swift
   FLXFilmLab/Engine/PackLibrary.swift
@@ -107,6 +108,10 @@ APP_SOURCES=(
   FLXFilmLab/App/Presets.swift
   FLXFilmLab/App/EditHistory.swift
   FLXFilmLab/App/Duplicates.swift
+  FLXFilmLab/App/Rejects.swift
+  FLXFilmLab/App/ExportCamera.swift
+  FLXFilmLab/App/ExportSubfolder.swift
+  FLXFilmLab/App/ExportProgress.swift
   FLXFilmLab/App/ImageLibrary.swift
   FLXFilmLab/App/FolderBrowser.swift
   FLXFilmLab/App/DocumentModel.swift
@@ -120,7 +125,10 @@ APP_SOURCES=(
   FLXFilmLab/UI/MaskOverlay.swift
   FLXFilmLab/UI/CropOverlay.swift
   FLXFilmLab/UI/InspectorView.swift
+  FLXFilmLab/UI/BorderControls.swift
   FLXFilmLab/UI/SettingsView.swift
+  FLXFilmLab/UI/SubfolderNameEditor.swift
+  FLXFilmLab/UI/ExportButton.swift
   FLXFilmLab/UI/FolderSidebar.swift
   FLXFilmLab/UI/FolderGrid.swift
   FLXFilmLab/UI/ContentView.swift
@@ -138,6 +146,10 @@ CORE_SOURCES=(
   FLXFilmLab/App/Presets.swift
   FLXFilmLab/App/EditHistory.swift
   FLXFilmLab/App/Duplicates.swift
+  FLXFilmLab/App/Rejects.swift
+  FLXFilmLab/App/ExportCamera.swift
+  FLXFilmLab/App/ExportSubfolder.swift
+  FLXFilmLab/App/ExportProgress.swift
   FLXFilmLab/App/ImageLibrary.swift
   FLXFilmLab/App/FolderBrowser.swift
   FLXFilmLab/App/DocumentModel.swift
@@ -376,9 +388,11 @@ build_app() {
   local icon_name=""
   if [[ -d FLXFilmLab/Resources/AppIcon.icon ]] && xcrun --find actool >/dev/null 2>&1; then
     echo "==> compiling the icon, AppIcon.icon"
-    if xcrun actool FLXFilmLab/Resources/AppIcon.icon --compile "$APP_DIR/Contents/Resources" \
+    # whole paths: actool works through a daemon that stays a while, in the
+    # folder it was first started from, which may be another copy of this tree
+    if xcrun actool "$PWD/FLXFilmLab/Resources/AppIcon.icon" --compile "$PWD/$APP_DIR/Contents/Resources" \
          --platform macosx --minimum-deployment-target "$DEPLOYMENT_TARGET" --app-icon AppIcon \
-         --output-partial-info-plist "$BUILD_DIR/AppIcon-info.plist" \
+         --output-partial-info-plist "$PWD/$BUILD_DIR/AppIcon-info.plist" \
          --output-format human-readable-text --errors --warnings >"$BUILD_DIR/actool.log" 2>&1 \
        && [[ -f "$APP_DIR/Contents/Resources/Assets.car" ]]; then
       icon_name="<key>CFBundleIconName</key><string>AppIcon</string>"
@@ -449,10 +463,15 @@ build_app() {
 PLIST
 
   echo "APPL????" > "$APP_DIR/Contents/PkgInfo"
-  # Copied resources carry extended attributes that codesign rejects outright.
-  xattr -cr "$APP_DIR"
-  codesign --force --deep --sign - "$APP_DIR" 2>/dev/null || \
-    echo "    (ad-hoc signing skipped; the linker signature still lets it run)"
+  # Copied resources carry extended attributes that codesign rejects outright,
+  # and in a folder iCloud syncs, it may put its own back in between: again then.
+  local try
+  for try in 1 2 3 4 5; do
+    xattr -cr "$APP_DIR"
+    codesign --force --deep --sign - "$APP_DIR" 2>/dev/null && break
+    [ "$try" -lt 5 ] && sleep 1 || \
+      echo "    (ad-hoc signing skipped; the linker signature still lets it run)"
+  done
   echo "==> $(pwd)/$APP_DIR"
   echo "    double-click it there, or drag it to /Applications"
 }

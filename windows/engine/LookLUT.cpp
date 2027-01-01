@@ -112,6 +112,7 @@ Recipe LookBaker::perPixel(Recipe r)
     r.effects.reset();                  // bloom and glow spread light between pixels
     r.geometry = {};                    // the lattice is not a picture
     r.shaped = false;
+    r.border.reset();
     r.outputColorSpace = "sRGB";        // Rec.709 primaries; the encoding is the LUT's own
     return r;
 }

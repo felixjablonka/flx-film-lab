@@ -9,10 +9,12 @@
 #include <QSaveFile>
 
 #include <algorithm>
+#include <array>
 #include <cmath>
 #include <cstring>
 #include <stdexcept>
 #include <thread>
+#include <tuple>
 
 QString formatName(ExportFormat format)
 {
@@ -61,6 +63,29 @@ float encode(float v, bool proPhoto)
     if (proPhoto)
         return std::pow(v, 1 / 1.80078125f);
     return v <= 0.0031308f ? v * 12.92f : 1.055f * std::pow(v, 1 / 2.4f) - 0.055f;
+}
+
+// Row y of the file: the picture's pixels on it, encoded, and the border's
+// colour round them, which is the output space's already.
+template<typename T, typename Whole>
+void layRow(T *row, int y, const PrintBorder::Layout &l, const std::vector<float> &linear,
+            const std::array<double, 3> &border, bool proPhoto, const Whole &whole)
+{
+    const T paper[3] = {whole(float(border[0])), whole(float(border[1])), whole(float(border[2]))};
+    const auto paint = [&](int from, int to) {
+        for (int x = from; x < to; ++x)
+            for (int c = 0; c < 3; ++c)
+                row[size_t(x) * 3 + c] = paper[c];
+    };
+    if (y < l.y || y >= l.y + l.pictureHeight)
+        return paint(0, l.width);
+    paint(0, l.x);
+    const float *in = &linear[size_t(y - l.y) * l.pictureWidth * 4];
+    T *out = row + size_t(l.x) * 3;
+    for (int x = 0; x < l.pictureWidth; ++x)
+        for (int c = 0; c < 3; ++c)
+            out[x * 3 + c] = whole(encode(in[x * 4 + c], proPhoto));
+    paint(l.x + l.pictureWidth, l.width);
 }
 
 // A baseline TIFF, little-endian, uncompressed RGB at 16 bits, the profile in
@@ -185,38 +210,46 @@ QByteArray withExifPng(const QByteArray &png, const QByteArray &exif)
 } // namespace
 
 QSize writeExport(const std::vector<float> &full, int fullWidth, int fullHeight, const QString &path,
-                  ExportFormat format, const std::string &colorSpace, const ExportMetadata &metadata, int longEdge)
+                  ExportFormat format, const std::string &colorSpace, const ExportMetadata &metadata, int longEdge,
+                  const std::optional<PrintBorder> &border)
 {
     if (full.size() != size_t(fullWidth) * fullHeight * 4)
         fail(QStringLiteral("the full-resolution render did not complete"));
-    // plain ints, not a structured binding: the lambdas below capture them
-    const std::pair<int, int> size = resampler::exportSize(fullWidth, fullHeight, longEdge);
-    const int width = size.first, height = size.second;
-    const std::vector<float> shrunk = width == fullWidth && height == fullHeight
-        ? std::vector<float>{} : resampler::shrink(full, fullWidth, fullHeight, width, height);
+    PrintBorder::Layout l;
+    if (border) {
+        l = border->layout(fullWidth, fullHeight, longEdge);
+    } else {
+        std::tie(l.width, l.height) = resampler::exportSize(fullWidth, fullHeight, longEdge);
+        l.pictureWidth = l.width;
+        l.pictureHeight = l.height;
+    }
+    const int width = l.width, height = l.height;
+    const std::vector<float> shrunk = l.pictureWidth == fullWidth && l.pictureHeight == fullHeight
+        ? std::vector<float>{} : resampler::shrink(full, fullWidth, fullHeight, l.pictureWidth, l.pictureHeight);
     const std::vector<float> &linear = shrunk.empty() ? full : shrunk;
+    const std::array<double, 3> paper = border ? border->components(colorSpace) : std::array<double, 3>{};
     const bool proPhoto = colorSpace == "ProPhoto RGB";
     const QColorSpace space = outputColorSpace(colorSpace);
     if (format == ExportFormat::Tiff16) {
         std::vector<uint16_t> pixels(size_t(width) * height * 3);
+        const auto whole = [](float v) { return uint16_t(std::clamp(v, 0.0f, 1.0f) * 65535 + 0.5f); };
         parallelRows(height, [&](int y0, int y1) {
-            for (size_t i = size_t(y0) * width; i < size_t(y1) * width; ++i)
-                for (int c = 0; c < 3; ++c)
-                    pixels[i * 3 + c] = uint16_t(std::clamp(encode(linear[i * 4 + c], proPhoto), 0.0f, 1.0f) * 65535
-                                                 + 0.5f);
+            for (int y = y0; y < y1; ++y)
+                layRow(&pixels[size_t(y) * width * 3], y, l, linear, paper, proPhoto, whole);
         });
         writeTiff(pixels, width, height, space.iccProfile(), metadata, colorSpace == "sRGB", path);
         return QSize(width, height);
     }
     QImage image(width, height, QImage::Format_RGB888);
+    if (image.isNull())
+        fail(QStringLiteral("not enough memory for a picture of %1 × %2").arg(width).arg(height));
+    // taken before the threads start: scanLine detaches
+    uchar *const first = image.bits();
+    const qsizetype stride = image.bytesPerLine();
+    const auto whole = [](float v) { return uchar(std::clamp(v, 0.0f, 1.0f) * 255 + 0.5f); };
     parallelRows(height, [&](int y0, int y1) {
-        for (int y = y0; y < y1; ++y) {
-            uchar *row = image.scanLine(y);
-            const float *in = &linear[size_t(y) * width * 4];
-            for (int x = 0; x < width; ++x)
-                for (int c = 0; c < 3; ++c)
-                    row[x * 3 + c] = uchar(std::clamp(encode(in[x * 4 + c], proPhoto), 0.0f, 1.0f) * 255 + 0.5f);
-        }
+        for (int y = y0; y < y1; ++y)
+            layRow(first + y * stride, y, l, linear, paper, proPhoto, whole);
     });
     image.setColorSpace(space);
     QBuffer encoded;

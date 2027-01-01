@@ -10,6 +10,7 @@
 #include <QJsonObject>
 #include <QSize>
 
+#include <functional>
 #include <memory>
 #include <optional>
 #include <string>
@@ -192,9 +193,10 @@ std::optional<Vec3d> codesAt(const VideoFrame &frame, const FrameReading &readin
 // The clip meter: in each of a spread of frames, the level only the brightest
 // 2% of the picture exceed; the middle of those across the clip, as scene
 // luminance. And the exposure that keeps it inside a film's headroom, never
-// above 0 nor below -2 (ClipMeter).
+// above 0 nor below -2 (ClipMeter). It reads the clip for some seconds;
+// `stop`, asked before each frame, ends it with nothing.
 std::optional<double> clipHighlight(const std::string &path, const InputSettings &settings, LogFormat format,
-                                    int frames = 9);
+                                    int frames = 9, const std::function<bool()> &stop = {});
 double clipExposure(double highlight, double headroomStops);
 
 // One frame, from decoded Y'CbCr to the finished picture: graded through the

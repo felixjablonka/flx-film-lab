@@ -66,6 +66,10 @@ struct ContentView: View {
         CanvasBackground(rawValue: backgroundRaw) ?? .dark
     }
 
+    private func deleteRejected() {
+        RejectPanels.confirmDelete(in: model.browser) { await model.deleteRejected($0) }
+    }
+
     var body: some View {
         HStack(spacing: 0) {
             if model.showsGrid {
@@ -78,7 +82,8 @@ struct ContentView: View {
                            close: { model.showsGrid = false },
                            flag: { model.flagSelection($0) },
                            flagOne: { model.flag($1, for: [$0]) },
-                           duplicate: { model.duplicate($0) })
+                           duplicate: { model.duplicate($0) },
+                           deleteRejected: deleteRejected)
             } else {
             if showSidebar {
                 FolderSidebar(browser: model.browser,
@@ -88,9 +93,9 @@ struct ContentView: View {
                               flagOne: { model.flag($1, for: [$0]) },
                               pasteToSelected: { model.pasteSettingsToSelected() },
                               exportSelected: { FolderPanels.exportSelected(model) },
-                              cancelBatch: { model.cancelBatch() },
                               duplicate: { model.duplicate($0) },
                               deleteDuplicates: { DuplicatePanels.confirmDelete($0) { model.deleteDuplicates($0) } },
+                              deleteRejected: deleteRejected,
                               showGrid: { model.showsGrid = true })
                     .equatable()
                     .id(textSize)
@@ -125,12 +130,16 @@ struct ContentView: View {
         .onChange(of: model.showsPresetNaming) { if model.showsPresetNaming { presetName = model.filmPack?.name ?? "" } }
         .fileExporter(isPresented: $model.showsExportPanel,
                       document: PlaceholderDocument(),
-                      contentType: exportFormat.utType,
-                      defaultFilename: exportFilename) { result in
-            if case .success(let url) = result {
+                      contentTypes: [exportFormat.utType],
+                      defaultFilename: exportFilename,
+                      onCompletion: { result in
+            switch result {
+            case .success(let url):
                 Task { await model.export(to: url, format: exportFormat, longEdge: exportSize.limit) }
+            case .failure:
+                model.exportPanelCancelled()
             }
-        }
+        }, onCancellation: { model.exportPanelCancelled() })
         // The save panel's alone: the message is for the panels within it,
         // and Open's is put up outside it.
         .fileDialogMessage(Text("Saved as \(exportFormat.rawValue)\(exportSize.phrase)"))
@@ -291,9 +300,11 @@ enum StillsBar {
     struct ExportItem: View {
         @ObservedObject var model: DocumentModel
         var body: some View {
-            Button { model.askToExport() } label: { Label("Export", systemImage: "square.and.arrow.up") }
-                .disabled(!model.hasImage || model.isBusy)
-                .help("Print at full resolution and write to disk, in the format and at the size beside this. Waits until the image on screen has finished loading.")
+            ExportButton(browser: model.browser, inGrid: model.showsGrid, ready: model.hasImage && !model.isBusy,
+                         help: "Print at full resolution and write to disk (⌘E), in the format and at the size beside this. Waits until the image on screen has finished loading. With several selected in the sidebar, Export asks: those, or only this one.",
+                         export: { FolderPanels.export(model) }, exportThis: { FolderPanels.exportThis(model) },
+                         stop: { model.cancelBatch() })
+                .equatable()
         }
     }
 }
@@ -317,18 +328,34 @@ private struct PrintCanvas: View {
                 // the original in the print's place while it is shown, alone
                 let original = model.showOriginal ? model.originalImage : nil
                 let image = original ?? print
+                // The crop is drawn on the frame, without the border.
+                let border = model.isCropping || preview.isWholeFrame ? nil : model.recipe.shownBorder
                 GeometryReader { geo in
-                    let fitted = fit(imageSize: CGSize(width: image.width, height: image.height),
-                                     into: geo.size)
+                    let size = CGSize(width: image.width, height: image.height)
+                    let canvas = border?.canvas(of: size) ?? size
+                    let paper = fit(imageSize: canvas, into: geo.size)
+                    // the picture on it, in its middle
+                    let fitted = border == nil ? paper
+                        : CGSize(width: paper.width * size.width / max(canvas.width, 1),
+                                 height: paper.height * size.height / max(canvas.height, 1))
+                    // Lighter contact shadow on a light surround, so the
+                    // frame reads as an edge rather than a vignette.
+                    let shadow = Color.black.opacity(background.isLight ? 0.22 : 0.5)
+                    let blur: CGFloat = background.isLight ? 10 : 18
                     ZStack {
+                        if let border {
+                            let space = Renderer.cgColorSpace(named: model.recipe.outputColorSpace)
+                            Rectangle()
+                                .fill(Color(cgColor: border.cgColor(in: space)))
+                                .frame(width: paper.width, height: paper.height)
+                                .shadow(color: shadow, radius: blur, y: 5)
+                        }
                         Image(decorative: image, scale: 1, orientation: .up)
                             .resizable()
                             .interpolation(.high)
                             .frame(width: fitted.width, height: fitted.height)
-                            // Lighter contact shadow on a light surround, so the
-                            // frame reads as an edge rather than a vignette.
-                            .shadow(color: .black.opacity(background.isLight ? 0.22 : 0.5),
-                                    radius: background.isLight ? 10 : 18, y: 5)
+                            .shadow(color: border == nil ? shadow : .clear, radius: border == nil ? blur : 0,
+                                    y: border == nil ? 5 : 0)
 
                         if original != nil {
                             EmptyView()
@@ -340,7 +367,7 @@ private struct PrintCanvas: View {
                                         selected: $selectedMask,
                                         frame: CGRect(origin: .zero, size: fitted),
                                         map: preview.map,
-                                        onLightBackground: background.isLight,
+                                        onLightBackground: border?.isLight ?? background.isLight,
                                         linesHidden: linesHidden)
                                 .frame(width: fitted.width, height: fitted.height)
                         }
@@ -467,7 +494,7 @@ private struct PresetNameSheet: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 10) {
             Text("Save Settings as Preset").font(.headline)
-            Text("Film, paper, print or light table, camera filter, every slider and auto, and white balance, to put on any image later. Masks, gradients and the crop stay with their image.")
+            Text("Film, paper, print or light table, camera filter, every slider and auto, the border and white balance, to put on any image later. Masks, gradients and the crop stay with their image.")
                 .font(.system(size: 11)).foregroundStyle(.secondary)
                 .fixedSize(horizontal: false, vertical: true)
             TextField("Name", text: $name)
@@ -513,6 +540,20 @@ enum FolderPanels {
         if panel.runModal() == .OK, let url = panel.url { model.openFolder(url) }
     }
 
+    /// The toolbar's Export: the picture on screen, or those selected.
+    static func export(_ model: DocumentModel) {
+        switch model.browser.exportTarget(inGrid: model.showsGrid) {
+        case .onScreen: if model.hasImage, !model.isBusy { model.askToExport() }
+        case .selection: exportSelected(model)
+        }
+    }
+
+    /// ⌘E: the picture on screen, whatever else is selected. The grid shows no
+    /// one picture, so there it is the toolbar's.
+    static func exportThis(_ model: DocumentModel) {
+        if model.showsGrid { export(model) } else if model.hasImage, !model.isBusy { model.askToExport() }
+    }
+
     /// In the format and at the size Export writes, as the toolbar shows them.
     static func exportSelected(_ model: DocumentModel) {
         let count = model.browser.selectedForBatch.count
@@ -520,15 +561,20 @@ enum FolderPanels {
         let defaults = UserDefaults.standard
         let format = defaults.string(forKey: "exportFormat").flatMap(Exporter.Format.init) ?? .tiff16
         let size = ExportSize.current(defaults)
-        let panel = NSOpenPanel()
-        panel.canChooseDirectories = true
-        panel.canChooseFiles = false
-        panel.canCreateDirectories = true
-        panel.prompt = "Export Here"
-        panel.message = "Choose where the \(count) print\(count == 1 ? "" : "s") go, as \(format.rawValue)\(size.phrase)"
-        panel.directoryURL = model.exportSelectedFolder
-        if panel.runModal() == .OK, let url = panel.url {
-            model.exportSelected(to: url, format: format, longEdge: size.limit)
+        model.startSelectedExport { start in
+            let panel = NSOpenPanel()
+            panel.canChooseDirectories = true
+            panel.canChooseFiles = false
+            panel.canCreateDirectories = true
+            panel.prompt = "Export Here"
+            panel.message = "Choose where the \(count == 1 ? "print goes" : "\(count) prints go"), as \(format.rawValue)\(size.phrase)"
+                + ExportSubfolder.phrase(defaults)
+            panel.directoryURL = start.folder
+            if panel.runModal() == .OK, let url = panel.url {
+                model.exportSelected(to: url, format: format, longEdge: size.limit, start: start)
+            } else {
+                start.tidy()
+            }
         }
     }
 }
@@ -558,7 +604,7 @@ struct LongEdgeSheet: View {
                     .onSubmit { if let chosen { done(chosen) } }
                 Text("px")
             }
-            Text(verbatim: "Export prints the picture at full size, then makes it smaller: its long edge this many pixels, the short edge in proportion. A picture smaller than this is exported at its own size, never enlarged. From \(ExportSize.longEdges.lowerBound) to \(ExportSize.longEdges.upperBound) px.")
+            Text(verbatim: "Export prints the picture at full size, then makes it smaller: its long edge this many pixels, a border counted in, the short edge in proportion. A picture smaller than this is exported at its own size, never enlarged. From \(ExportSize.longEdges.lowerBound) to \(ExportSize.longEdges.upperBound) px.")
                 .font(.callout)
                 .foregroundStyle(.secondary)
                 .fixedSize(horizontal: false, vertical: true)

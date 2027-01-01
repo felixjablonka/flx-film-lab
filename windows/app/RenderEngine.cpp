@@ -523,7 +523,8 @@ QSize RenderEngine::exportTo(const Recipe &recipe, const DecodeKey &key, const Q
     const Provenance made = provenance(resolved, *m_packs, FLX_VERSION_TEXT, comment);
     metadata.software = QString::fromStdString(made.software);
     metadata.provenance = QString::fromStdString(made.description);
-    return writeExport(linear, out.width(), out.height(), path, format, resolved.outputColorSpace, metadata, longEdge);
+    return writeExport(linear, out.width(), out.height(), path, format, resolved.outputColorSpace, metadata, longEdge,
+                       resolved.shownBorder());
 }
 
 // MARK: - The loupe

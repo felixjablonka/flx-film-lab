@@ -9,29 +9,6 @@ namespace {
 
 constexpr double kPi = 3.14159265358979323846;
 
-// Catmull-Rom through the control points: the outline bows out past its own
-// vertices, as a cut card has no sharp corners either.
-std::vector<PointD> smoothClosedPolyline(const std::vector<PointD> &points, int samplesPerSegment = 12)
-{
-    const size_t n = points.size();
-    if (n < 3)
-        return points;
-    std::vector<PointD> out;
-    out.reserve(n * size_t(samplesPerSegment));
-    for (size_t i = 0; i < n; ++i) {
-        const PointD p0 = points[(i + n - 1) % n], p1 = points[i], p2 = points[(i + 1) % n], p3 = points[(i + 2) % n];
-        for (int s = 0; s < samplesPerSegment; ++s) {
-            const double t = double(s) / samplesPerSegment, t2 = t * t, t3 = t2 * t;
-            const double x = 0.5 * ((2 * p1.x) + (-p0.x + p2.x) * t + (2 * p0.x - 5 * p1.x + 4 * p2.x - p3.x) * t2
-                                    + (-p0.x + 3 * p1.x - 3 * p2.x + p3.x) * t3);
-            const double y = 0.5 * ((2 * p1.y) + (-p0.y + p2.y) * t + (2 * p0.y - 5 * p1.y + 4 * p2.y - p3.y) * t2
-                                    + (-p0.y + 3 * p1.y - 3 * p2.y + p3.y) * t3);
-            out.push_back({x, y});
-        }
-    }
-    return out;
-}
-
 // Three points, the centre and two axis ends, make an affine frame, so a
 // tilted or sheared oval needs nothing more.
 std::vector<PointD> ovalOutline(const std::vector<PointD> &points, int samples = 64)
@@ -146,6 +123,82 @@ void boxBlur(std::vector<float> &data, int w, int h, float sigma)
 
 } // namespace
 
+std::vector<PointD> polygonOutline(const std::vector<PointD> &points)
+{
+    const size_t n = points.size();
+    if (n < 3)
+        return points;
+    std::vector<PointD> out;
+    out.reserve(n * size_t(kSamplesPerSegment));
+    for (size_t i = 0; i < n; ++i) {
+        const PointD p0 = points[(i + n - 1) % n], p1 = points[i], p2 = points[(i + 1) % n], p3 = points[(i + 2) % n];
+        for (int s = 0; s < kSamplesPerSegment; ++s) {
+            const double t = double(s) / kSamplesPerSegment, t2 = t * t, t3 = t2 * t;
+            const double x = 0.5 * ((2 * p1.x) + (-p0.x + p2.x) * t + (2 * p0.x - 5 * p1.x + 4 * p2.x - p3.x) * t2
+                                    + (-p0.x + 3 * p1.x - 3 * p2.x + p3.x) * t3);
+            const double y = 0.5 * ((2 * p1.y) + (-p0.y + p2.y) * t + (2 * p0.y - 5 * p1.y + 4 * p2.y - p3.y) * t2
+                                    + (-p0.y + 3 * p1.y - 3 * p2.y + p3.y) * t3);
+            out.push_back({x, y});
+        }
+    }
+    return out;
+}
+
+std::vector<PointD> polygonMiddles(const std::vector<PointD> &points)
+{
+    std::vector<PointD> middles;
+    if (points.size() < LocalMask::kFewestPoints)
+        return middles;
+    const std::vector<PointD> outline = polygonOutline(points);
+    for (size_t i = 0; i < points.size(); ++i)
+        middles.push_back(outline[i * kSamplesPerSegment + kSamplesPerSegment / 2]);
+    return middles;
+}
+
+PointD polygonCentre(const std::vector<PointD> &points)
+{
+    const std::vector<PointD> edge = polygonOutline(points);
+    if (edge.empty())
+        return {0.5, 0.5};
+    const PointD first = edge.front();
+    // measured from its first point, so that it moves exactly with them
+    double area = 0, sumX = 0, sumY = 0, low = first.y, high = first.y, meanX = 0;
+    for (size_t i = 0; i < edge.size(); ++i) {
+        const PointD a = edge[i], b = edge[(i + 1) % edge.size()];
+        const double px = a.x - first.x, py = a.y - first.y, qx = b.x - first.x, qy = b.y - first.y;
+        const double cross = px * qy - qx * py;
+        area += cross;
+        sumX += (px + qx) * cross;
+        sumY += (py + qy) * cross;
+        low = std::min(low, a.y);
+        high = std::max(high, a.y);
+        meanX += a.x / double(edge.size());
+    }
+    // crossed over itself, its halves can cancel out: no centre of area
+    const bool hasArea = std::abs(area) > 1e-9;
+    const PointD centre = hasArea ? PointD{first.x + sumX / (3 * area), first.y + sumY / (3 * area)} : PointD{};
+    const bool level = hasArea && centre.y > low && centre.y < high;
+    const double y = level ? centre.y : (low + high) / 2;
+    std::vector<double> crossings;
+    for (size_t i = 0; i < edge.size(); ++i) {
+        const PointD a = edge[i], b = edge[(i + 1) % edge.size()];
+        if ((a.y > y) != (b.y > y))
+            crossings.push_back(a.x + (y - a.y) / (b.y - a.y) * (b.x - a.x));
+    }
+    std::sort(crossings.begin(), crossings.end());
+    double from = meanX, to = meanX;
+    for (size_t i = 0; i + 1 < crossings.size(); i += 2) {
+        if (level && crossings[i] < centre.x && centre.x < crossings[i + 1])
+            return centre;
+        // of two as wide the first, whatever the rounding: it would jump
+        if (i == 0 || crossings[i + 1] - crossings[i] > (to - from) * 1.001) {
+            from = crossings[i];
+            to = crossings[i + 1];
+        }
+    }
+    return {(from + to) / 2, y};
+}
+
 Size mapSize(int width, int height)
 {
     const int longEdge = std::max(width, height);
@@ -169,7 +222,7 @@ std::vector<float> coverage(const LocalMask &mask, int w, int h)
     switch (mask.shape) {
     case MaskShape::Polygon:
         if (points.size() >= 3)
-            fillPolygon(alpha, smoothClosedPolyline(points), w, h);
+            fillPolygon(alpha, polygonOutline(points), w, h);
         break;
     case MaskShape::Oval:
         if (points.size() >= 3)

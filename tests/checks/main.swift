@@ -1772,6 +1772,233 @@ do {
     }
 }
 
+print("a polygon mask: its edge as drawn, and points added on it")
+do {
+    let shapes: [[CGPoint]] = [
+        [(0.35, 0.35), (0.65, 0.35), (0.65, 0.65), (0.35, 0.65)],
+        [(0.2, 0.7), (0.5, 0.1), (0.9, 0.6)],
+        [(0.1, 0.2), (0.4, 0.35), (0.7, 0.1), (0.9, 0.5), (0.6, 0.55), (0.75, 0.9), (0.4, 0.7), (0.15, 0.85), (0.3, 0.5)],
+    ].map { $0.map { CGPoint(x: $0.0, y: $0.1) } }
+    let w = 600, h = 400
+    func covered(_ points: [CGPoint]) -> [Float] {
+        var mask = LocalMask()
+        mask.points = points
+        mask.feather = 0
+        return MaskRasterizer.coverage(of: mask, mapWidth: w, mapHeight: h)
+    }
+    // The canvas draws the edge through the points in the frame's own
+    // coordinates; the mask fills it in the map's. They have to be one line.
+    var off = 0, all = 0, through = true
+    for points in shapes {
+        let outline = MaskRasterizer.polygonOutline(points)
+        through = through && points.indices.allSatisfy { outline[$0 * MaskRasterizer.samplesPerSegment] == points[$0] }
+        let drawn = CGMutablePath()
+        drawn.addLines(between: outline.map { CGPoint(x: $0.x * CGFloat(w), y: $0.y * CGFloat(h)) })
+        drawn.closeSubpath()
+        let alpha = covered(points)
+        for y in 0..<h {
+            for x in 0..<w {
+                let inside = drawn.contains(CGPoint(x: Double(x) + 0.5, y: Double(y) + 0.5), using: .evenOdd)
+                all += 1
+                if inside != (alpha[y * w + x] > 0.5) { off += 1 }
+            }
+        }
+    }
+    check(through && Double(off) / Double(all) < 0.0005,
+          "the line on the canvas goes through every point and is the mask's own edge: \(off) of \(all) pixels on its other side")
+    // A point added where one is offered, on the edge, changes the mask less
+    // than one on the straight line between the two would.
+    var most = 0.0, mostStraight = 0.0
+    var middles = true, less = true
+    for points in shapes {
+        let before = covered(points)
+        let area = Double(before.reduce(0, +))
+        let offered = MaskRasterizer.polygonMiddles(points)
+        middles = middles && offered.count == points.count
+        func change(_ point: CGPoint, after i: Int) -> Double {
+            var more = points
+            more.insert(point, at: i + 1)
+            return Double(zip(before, covered(more)).filter { $0 != $1 }.count) / area
+        }
+        for i in points.indices {
+            let next = points[(i + 1) % points.count]
+            let onEdge = change(offered[i], after: i)
+            let onLine = change(CGPoint(x: (points[i].x + next.x) / 2, y: (points[i].y + next.y) / 2), after: i)
+            less = less && onEdge < onLine
+            most = max(most, onEdge)
+            mostStraight = max(mostStraight, onLine)
+        }
+    }
+    check(middles && less, String(format: "a point added on it changes at most %.1f %% of the mask, on a straight line %.1f %%",
+                                  most * 100, mostStraight * 100))
+    check(MaskRasterizer.polygonMiddles(Array(shapes[1].prefix(2))).isEmpty, "none offered on fewer than three")
+    // Its middle, which carries the whole: inside whatever the shape, even one
+    // bent round its centre or crossed over itself, and moving with it exactly.
+    let bent: [CGPoint] = [(0.2, 0.2), (0.8, 0.2), (0.8, 0.3), (0.3, 0.32), (0.3, 0.68), (0.8, 0.7), (0.8, 0.8), (0.2, 0.8)]
+        .map { CGPoint(x: $0.0, y: $0.1) }
+    let crossed: [CGPoint] = [(0.2, 0.2), (0.8, 0.8), (0.8, 0.2), (0.2, 0.8)].map { CGPoint(x: $0.0, y: $0.1) }
+    let held = (shapes + [bent, crossed]).allSatisfy { points in
+        let middle = MaskRasterizer.polygonCentre(points)
+        let edge = CGMutablePath()
+        edge.addLines(between: MaskRasterizer.polygonOutline(points))
+        edge.closeSubpath()
+        let there = MaskRasterizer.polygonCentre(points.map { CGPoint(x: $0.x + 0.125, y: $0.y - 0.25) })
+        return edge.contains(middle, using: .evenOdd)
+            && abs(there.x - middle.x - 0.125) < 1e-9 && abs(there.y - middle.y + 0.25) < 1e-9
+    }
+    let square = MaskRasterizer.polygonCentre(shapes[0])
+    check(held && hypot(square.x - 0.5, square.y - 0.5) < 1e-9, "its middle is inside it, whatever the shape, and moves with it")
+    // Kept and read as before: any number of points is what a mask always held.
+    var many = LocalMask()
+    many.points = shapes[2]
+    let back = try JSONDecoder().decode(LocalMask.self, from: JSONEncoder().encode(many))
+    var three = many, oval = many
+    three.points = shapes[1]
+    oval.shape = .oval
+    check(back == many && many.canLosePoint && !three.canLosePoint && !oval.canLosePoint,
+          "nine points are saved and read back; points go down to three, and an oval's stay")
+}
+
+print("a border round the print: its canvas, its colour, and the picture inside untouched")
+do {
+    typealias L = PrintBorder.Layout
+    func border(_ sides: (Double, Double)?, _ width: Double, _ colour: PrintBorder.Colour = .white) -> PrintBorder {
+        PrintBorder(canvas: sides.map { .init(width: $0.0, height: $0.1) }, colour: colour, width: width)
+    }
+    let layouts: [(String, PrintBorder, (Int, Int, Int?), L)] = [
+        ("even", border(nil, 0.05), (6000, 4000, nil), L(width: 6400, height: 4400, pictureWidth: 6000, pictureHeight: 4000, x: 200, y: 200)),
+        ("even, upright", border(nil, 0.05), (4000, 6000, nil), L(width: 4400, height: 6400, pictureWidth: 4000, pictureHeight: 6000, x: 200, y: 200)),
+        ("square, no width", border((1, 1), 0), (6000, 4000, nil), L(width: 6000, height: 6000, pictureWidth: 6000, pictureHeight: 4000, x: 0, y: 1000)),
+        ("4:5", border((4, 5), 0.05), (6000, 4000, nil), L(width: 6400, height: 8000, pictureWidth: 6000, pictureHeight: 4000, x: 200, y: 2000)),
+        ("16:9 of an upright", border((16, 9), 0.1), (4000, 6000, nil), L(width: 12089, height: 6800, pictureWidth: 4000, pictureHeight: 6000, x: 4044, y: 400)),
+        ("none at all", border(nil, 0), (6000, 4000, nil), L(width: 6000, height: 4000, pictureWidth: 6000, pictureHeight: 4000, x: 0, y: 0)),
+        ("even at 2200 px", border(nil, 0.05), (6000, 4000, 2200), L(width: 2200, height: 1513, pictureWidth: 2062, pictureHeight: 1375, x: 69, y: 69)),
+        ("square at 1000 px", border((1, 1), 0), (6000, 4000, 1000), L(width: 1000, height: 1000, pictureWidth: 1000, pictureHeight: 667, x: 0, y: 166)),
+        ("a long edge it is under", border((1, 1), 0.05), (600, 400, 4000), L(width: 640, height: 640, pictureWidth: 600, pictureHeight: 400, x: 20, y: 120)),
+    ]
+    var wrong: [String] = []
+    for (name, border, of, want) in layouts {
+        let got = border.layout(width: of.0, height: of.1, longEdge: of.2)
+        if got != want { wrong.append("\(name): \(got)") }
+    }
+    check(wrong.isEmpty, "the canvas in whole pixels, its long edge the file's, a picture never enlarged"
+          + (wrong.isEmpty ? "" : ": " + wrong.joined(separator: "; ")))
+
+    // Every canvas, width, shape and long edge: the proportion held, the
+    // border its width on the narrow sides, nothing outside the canvas.
+    var tried = 0, off: [String] = []
+    for sides in [nil, (1.0, 1.0), (4, 5), (5, 4), (2, 3), (3, 2), (9, 16), (16, 9), (7, 5)] as [(Double, Double)?] {
+        for width in [0, 0.013, 0.05, 0.31, 0.5] {
+            for (w, h) in [(8256, 5504), (4024, 6048), (2731, 2731), (6048, 2233), (601, 401)] {
+                for long in [nil, 2048, 333] as [Int?] {
+                    let b = border(sides, width), l = b.layout(width: w, height: h, longEdge: long)
+                    tried += 1
+                    let left = l.x, right = l.width - l.x - l.pictureWidth
+                    let top = l.y, bottom = l.height - l.y - l.pictureHeight
+                    // from the longer side, which rounding to a pixel moves least
+                    let scale = w >= h ? Double(l.pictureWidth) / Double(w) : Double(l.pictureHeight) / Double(h)
+                    let share = width * Double(min(w, h)) * scale
+                    var good = min(left, right, top, bottom) >= 0 && abs(left - right) <= 1 && abs(top - bottom) <= 1
+                    good = good && abs(Double(min(left, right, top, bottom)) - share) <= 1.5
+                    good = good && abs(Double(l.pictureHeight) - Double(h) * scale) <= 1
+                    good = good && abs(Double(l.pictureWidth) - Double(w) * scale) <= 1
+                    good = good && scale <= 1 && max(l.width, l.height) <= long ?? .max
+                    if let sides {
+                        // to the pixel of the shorter side
+                        let ratio = sides.0 / sides.1, exact = Double(l.height) * ratio
+                        good = good && abs(Double(l.width) - exact) <= max(1, ratio) / 2 + 0.5
+                    } else {
+                        good = good && left == right && top == bottom && left == top
+                    }
+                    // the canvas drawn on screen is the same shape
+                    let shown = b.canvas(of: CGSize(width: w, height: h))
+                    let here = Double(shown.width / shown.height), there = Double(l.width) / Double(l.height)
+                    good = good && abs(here / there - 1) < 2 / Double(min(l.width, l.height)) + 2e-3
+                    if !good { off.append("\(sides.map { "\($0.0):\($0.1)" } ?? "even") \(width) of \(w)x\(h) at \(long.map(String.init) ?? "full"): \(l)") }
+                }
+            }
+        }
+    }
+    check(off.isEmpty, "\(tried) canvases hold their proportion and the border its width" + (off.isEmpty ? "" : ": " + off.prefix(4).joined(separator: "; ")))
+    let huge = border((1, 40), 0.5).layout(width: 11648, height: 8736)
+    check(huge.height <= 65_500 && huge.width * huge.height <= 600_000_000, "never larger than a file can be: \(huge.width)x\(huge.height)")
+
+    // The files: what is inside is, sample for sample, the file without one.
+    let dir = FileManager.default.temporaryDirectory.appendingPathComponent("flx-checks-border-\(getpid())")
+    try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+    defer { try? FileManager.default.removeItem(at: dir) }
+    func samples(_ url: URL) -> (px: [UInt16], w: Int, h: Int, space: String)? {
+        guard let source = CGImageSourceCreateWithURL(url as CFURL, nil),
+              let image = CGImageSourceCreateImageAtIndex(source, 0, nil), let data = image.dataProvider?.data as Data? else { return nil }
+        let per = image.bitsPerPixel / image.bitsPerComponent, row = image.bytesPerRow
+        var px: [UInt16] = []
+        for y in 0..<image.height { for x in 0..<image.width { for c in 0..<3 {
+            if image.bitsPerComponent == 16 {
+                let o = y * row + (x * per + c) * 2, big = image.bitmapInfo.contains(.byteOrder16Little) == false
+                px.append(big ? UInt16(data[o]) << 8 | UInt16(data[o + 1]) : UInt16(data[o + 1]) << 8 | UInt16(data[o]))
+            } else { px.append(UInt16(data[y * row + x * per + c])) }
+        } } }
+        return (px, image.width, image.height, image.colorSpace?.name as String? ?? "")
+    }
+    let w = 47, h = 31
+    var picture = [Float](repeating: 1, count: w * h * 4)
+    for y in 0..<h { for x in 0..<w { for c in 0..<3 { picture[(y * w + x) * 4 + c] = Float((x * 7 + y * 13 + c * 29) % 101) / 90 } } }
+    let red = PrintBorder.Colour(red: 200.0 / 255, green: 40.0 / 255, blue: 30.0 / 255)
+    var bad: [String] = []
+    for (format, ext, top) in [(Exporter.Format.tiff16, "tif", 65535), (.png, "png", 255)] {
+        for space in ["sRGB", "Display P3", "ITU-R BT.2020", "ProPhoto RGB"] {
+            let plain = dir.appendingPathComponent("plain.\(ext)"), framed = dir.appendingPathComponent("framed.\(ext)")
+            try Exporter.write(linear: picture, width: w, height: h, to: plain, format: format, colorSpace: space)
+            for (name, colour) in [("white", PrintBorder.Colour.white), ("black", .black), ("red", red)] {
+                let b = border((4, 5), 0.1, colour), l = b.layout(width: w, height: h)
+                let said = try Exporter.write(linear: picture, width: w, height: h, to: framed, format: format, colorSpace: space, border: b)
+                guard let one = samples(plain), let two = samples(framed) else { bad.append("\(ext) \(space) unread"); continue }
+                var inside = true, round = true
+                let made = b.components(in: Renderer.cgColorSpace(named: space)).map { Int($0 * Double(top) + 0.5) }
+                for y in 0..<two.h { for x in 0..<two.w { for c in 0..<3 {
+                    let v = two.px[(y * two.w + x) * 3 + c], px = x - l.x, py = y - l.y
+                    if (0..<w).contains(px), (0..<h).contains(py) {
+                        if v != one.px[(py * w + px) * 3 + c] { inside = false }
+                    } else if Int(v) != made[c] { round = false }
+                } } }
+                if !inside || !round || two.w != l.width || two.h != l.height || said.width != l.width || said.height != l.height || one.space != two.space {
+                    bad.append("\(ext) \(space) \(name): inside \(inside), round it \(round), \(two.w)x\(two.h)")
+                }
+                if name == "white", made != [top, top, top] { bad.append("white is \(made) in \(space)") }
+                if name == "black", made != [0, 0, 0] { bad.append("black is \(made) in \(space)") }
+                if name == "red", space == "sRGB", top == 255, made != [200, 40, 30] { bad.append("the red is \(made)") }
+                // the same colour in every space: read back through ColorSync
+                if name == "red", let back = CGColor(colorSpace: Renderer.cgColorSpace(named: space), components: b.components(in: Renderer.cgColorSpace(named: space)).map { CGFloat($0) } + [1])?
+                    .converted(to: CGColorSpace(name: CGColorSpace.sRGB)!, intent: .relativeColorimetric, options: nil)?.components {
+                    let far = zip(back, [red.red, red.green, red.blue]).map { abs(Double($0) - $1) }.max() ?? 1
+                    if far > 0.004 { bad.append("the red comes back \(far) off from \(space)") }
+                }
+            }
+        }
+    }
+    check(bad.isEmpty, "TIFF and PNG in every output space: the picture's samples as without a border, the colour exact round them"
+          + (bad.isEmpty ? "" : ": " + bad.prefix(5).joined(separator: "; ")))
+    let small = dir.appendingPathComponent("small.jpg")
+    let said = try Exporter.write(linear: picture, width: w, height: h, to: small, format: .jpeg, colorSpace: "sRGB", longEdge: 40, border: border((1, 1), 0.05))
+    let exif = CGImageSourceCreateWithURL(small as CFURL, nil).flatMap { CGImageSourceCopyPropertiesAtIndex($0, 0, nil) as? [CFString: Any] }?[kCGImagePropertyExifDictionary] as? [CFString: Any]
+    check(said == (40, 40) && samples(small).map { $0.w == 40 && $0.h == 40 } == true && exif?[kCGImagePropertyExifPixelXDimension] as? Int == 40,
+          "a long edge is the whole file's, border and all, and its EXIF says so: \(said.width)x\(said.height)")
+
+    // Settings saved before there were borders, by a later version, or damaged.
+    let before = Recipe()
+    let text = String(decoding: try JSONEncoder().encode(before), as: UTF8.self)
+    var framed = before
+    framed.border = border((7, 5), 0.123, red)
+    let back = try JSONDecoder().decode(Recipe.self, from: JSONEncoder().encode(framed))
+    let bare = try JSONDecoder().decode(PrintBorder.self, from: Data(#"{"later":[1,2],"width":0.2}"#.utf8))
+    check(!text.contains("border") && back == framed && bare == PrintBorder(width: 0.2),
+          "a recipe without one says nothing of borders, one with it comes back whole, and what is missing is as it starts")
+    let odd = PrintBorder(canvas: .init(width: -3, height: 0), width: .nan).layout(width: 600, height: 400)
+    check(odd == border(nil, 0.05).layout(width: 600, height: 400), "impossible sides and widths are the standard border")
+    check(framed.withoutBorder == before && LookBaker.perPixel(framed) == LookBaker.perPixel(before) && framed.carryingLook().border == nil,
+          "no LUT and no newly opened picture takes one along")
+}
+
 print("a print exported with a long edge: made smaller in linear light, never enlarged, without ringing")
 do {
     let sizes: [(given: (Int, Int, Int?), want: (Int, Int))] = [
@@ -1909,6 +2136,100 @@ do {
         && ExportDestination.ownFolder(defaults)?.path == own.path
     check(byPicture && noneSet && ownSet && goneFalls && backToPicture,
           "Export first offers the picture's folder, or a folder of one's own while it is there, kept while the picture's is chosen")
+
+    // The sub-folder it offers there (ExportSubfolder), by its parts.
+    let eve = ExportSubfolder.Day(year: 2026, month: 12, day: 24), later = ExportSubfolder.Day(year: 2027, month: 1, day: 5)
+    func named(_ parts: String, _ source: String? = "Christmas", shot: ExportSubfolder.Day? = eve, last: ExportSubfolder.Day? = nil, own: String? = "Web",
+               camera: ExportCamera = .init(make: "NIKON CORPORATION", model: "NIKON Z f"),
+               style: ExportSubfolder.DateStyle = .compact, separator: ExportSubfolder.Separator = .space) -> String {
+        var naming = ExportSubfolder.Naming(ExportSubfolder(rawValue: parts))
+        naming.source = source.map { URL(fileURLWithPath: "/Pictures/" + $0, isDirectory: true) }
+        (naming.shot, naming.last, naming.exported, naming.film, naming.own) = (shot, last, later, "Kodak Portra 400", own)
+        (naming.camera, naming.style, naming.separator) = (camera, style, separator)
+        return naming.name ?? "none"
+    }
+    // as 2.5.1's builds kept them, and what each part says
+    let each = ["none", "source", "exported", "shot", "shot+source", "film", "name", "make", "model"].map { named($0) }
+    check(each == ["none", "Christmas", "20270105", "20261224", "20261224 Christmas", "Kodak Portra 400", "Web", "Nikon", "Z f"]
+          && ExportSubfolder.current(defaults) == .none && ExportSubfolder.DateStyle.current(defaults) == .compact
+          && ExportSubfolder.Separator.current(defaults) == .space,
+          "a sub-folder by each of its parts, none unless set: \(each)")
+    let joined = [named("shot+make+model"), named("make+model+shot", style: .dashed, separator: .underscore), named("film+model", separator: .hyphen),
+                  named("model+source+name+exported"), named("make+model", camera: .init()), named("shot+model", camera: .init()),
+                  named("name+source", "Web")]
+    check(joined == ["20261224 Nikon Z f", "Nikon_Z f_2026-12-24", "Kodak Portra 400-Z f", "Z f Christmas Web 20270105", "none",
+                     "20261224", "Web"],
+          "put together in any order, what is not known or said already left out: \(joined)")
+    let kept = ["shot+make+model", "shot+shot+lens+film", "", "none"].map { ExportSubfolder(rawValue: $0).rawValue }
+    check(kept == ["shot+make+model", "shot+film", "none", "none"], "kept by its parts, each once, one not known left out: \(kept)")
+    var chosen = ExportSubfolder.none, steps: [String] = []
+    for edit in [{ $0.add(.model) }, { $0.add(.shot) }, { $0.add(.make) }, { $0.add(.shot) }, { $0.move(.shot, to: 0) },
+                 { $0.move(.model, to: 2) }, { $0.move(.shot, to: 9) }, { $0.move(.film, to: 0) }, { $0.remove(.make) }, { $0.remove(.film) },
+                 { $0.move(.shot, to: -1) }, { $0.remove(.shot) }, { $0.remove(.model) }] as [(inout ExportSubfolder) -> Void] {
+        edit(&chosen)
+        steps.append(chosen.rawValue)
+    }
+    check(steps == ["model", "model+shot", "model+shot+make", "model+shot+make", "shot+model+make", "shot+make+model", "make+model+shot",
+                    "make+model+shot", "model+shot", "model+shot", "shot+model", "model", "none"],
+          "Settings adds parts, moves them and takes them out: \(steps)")
+    let dayTexts = ExportSubfolder.DateStyle.allCases.map { $0.text(later) }
+    check(dayTexts == ["20270105", "2027-01-05", "2027_01_05", "270105", "05-01-2027", "05.01.2027", "01-05-2027", "202701"],
+          "a day as each format writes it: \(dayTexts)")
+    let dated = ["20261224 Christmas", "2026-12-24_Christmas", "261224", "20261225 Boxing Day", "202612241"].map { named("shot+source", $0) }
+    check(dated == ["20261224 Christmas", "2026-12-24_Christmas", "261224", "20261224 20261225 Boxing Day", "20261224 202612241"]
+          && named("shot+source", shot: nil) == "Christmas" && named("shot+source", nil, style: .dashed) == "2026-12-24"
+          && named("shot", shot: nil) == "none" && named("make+source+shot", "20261224 Christmas") == "Nikon 20261224 Christmas",
+          "a date the folder's name begins with is not said twice, and one not known is left out: \(dated)")
+    let monthly = ["Christmas", "202612 Christmas", "20261224 Christmas", "26.12.2026 Christmas", "202611 Autumn"]
+        .map { named("shot+source", $0, style: .month) }
+    check(monthly == ["202612 Christmas", "202612 Christmas", "20261224 Christmas", "26.12.2026 Christmas", "202612 202611 Autumn"]
+          && named("shot+source", "202612 Christmas") == "20261224 202612 Christmas"
+          && named("shot+exported+model", style: .month) == "202612 202701 Z f",
+          "by the month alone, which any day of it says, and which says no day: \(monthly)")
+    let after = ExportSubfolder.Day(year: 2026, month: 12, day: 26)
+    let spans = [named("shot+last", last: after), named("shot+name+last+model", last: after, own: "to"),
+                 named("shot+name+last+model", last: eve, own: "to"), named("name+shot+last", last: eve), named("last+make", last: after),
+                 named("shot+last+source", "20261224 Christmas", last: after), named("shot+last+source", "20261224 Christmas", last: eve),
+                 named("shot+name+last", last: after, own: "to", style: .month), named("exported+shot+last", last: later),
+                 named("shot+last+exported", last: later), named("shot+name+last", shot: nil, own: "to")]
+    check(spans == ["20261224 20261226", "20261224 to 20261226 Z f", "20261224 Z f", "Web 20261224", "20261226 Nikon",
+                    "20261224 20261226 20261224 Christmas", "20261224 Christmas", "202612", "20270105 20261224 20270105",
+                    "20261224 20270105", "none"],
+          "from the first day to the last, said whole, or as one day without the words between: \(spans)")
+    // Cameras as they write themselves, the names the port gives them too.
+    let cameras = [("NIKON CORPORATION", "NIKON Z 7"), ("Canon", "Canon EOS R5"), ("SONY", "ILCE-7M4"), ("FUJIFILM", "X-T5"),
+                   ("RICOH IMAGING COMPANY, LTD.  ", "RICOH GR IIIx      "), ("RICOH IMAGING COMPANY, LTD.", "PENTAX K-3 Mark III"),
+                   ("Leica Camera AG", "LEICA M (Typ 240)"), ("LEICA CAMERA AG", "LEICA Q3"), ("OM Digital Solutions", "OM-1"),
+                   ("OLYMPUS IMAGING CORP.", "E-M5"), ("Panasonic", "DC-S9"), ("Apple", "iPhone 17 Pro"), ("", "Apple iPhone 15 Pro 24mm"),
+                   ("", "iPhone 15"), ("EASTMAN KODAK COMPANY", "KODAK EASYSHARE Z981"), ("Minolta Co., Ltd.", "DiMAGE 7"),
+                   ("Phase One A/S", "IQ4 150MP"), ("Hasselblad", "X2D 100C"), ("Acme", "Acme One"), ("Acme", ""), ("", "\0")]
+        .map { ExportCamera(make: $0.0, model: $0.1) }.map { "\($0.brand ?? "-")|\($0.model ?? "-")" }
+    check(cameras == ["Nikon|Z 7", "Canon|EOS R5", "Sony|ILCE-7M4", "Fujifilm|X-T5", "Ricoh|GR IIIx", "Pentax|K-3 Mark III",
+                      "Leica|M (Typ 240)", "Leica|Q3", "OM System|OM-1", "Olympus|E-M5", "Panasonic|DC-S9", "Apple|iPhone 17 Pro",
+                      "Apple|iPhone 15 Pro", "Apple|iPhone 15", "Kodak|EASYSHARE Z981", "Minolta|DiMAGE 7", "Phase One|IQ4 150MP",
+                      "Hasselblad|X2D 100C", "Acme|One", "Acme|-", "-|-"],
+          "a camera's brand and model as people name them: \(cameras)")
+    // A clip's header: Nikon's own block, and an EXIF block, either byte order.
+    func be(_ n: Int, _ length: Int) -> [UInt8] { (0..<length).reversed().map { UInt8(n >> ($0 * 8) & 255) } }
+    func text(_ s: String, _ length: Int) -> [UInt8] { Array(s.utf8) + [UInt8](repeating: 0, count: length - s.utf8.count) }
+    let nctg = Data(text("....NCTG", 8) + be(1, 4) + be(2, 2) + be(18, 2) + text("NIKON CORPORATION", 18)
+                    + be(2, 4) + be(2, 2) + be(16, 2) + text("NIKON Z f", 16) + be(3, 4))
+    func exif(little: Bool) -> Data {
+        func n(_ v: Int, _ length: Int) -> [UInt8] { little ? be(v, length).reversed() : be(v, length) }
+        let tiff = text(little ? "II" : "MM", 2) + n(42, 2) + n(8, 4) + n(2, 2)
+            + n(271, 2) + n(2, 2) + n(10, 4) + n(38, 4) + n(272, 2) + n(2, 2) + n(7, 4) + n(48, 4) + n(0, 4)
+            + text("Panasonic", 10) + text("DC-S1H", 7)
+        return Data(text("junk", 5) + text("Exif", 6) + text("Exif", 6) + tiff)
+    }
+    let read = [ExportCamera.nikon(nctg), ExportCamera.exif(exif(little: true)), ExportCamera.exif(exif(little: false))]
+        .map { "\($0?.make ?? "-")|\($0?.model ?? "-")" }
+    let cut = (0..<nctg.count).allSatisfy { ExportCamera.nikon(nctg.prefix($0)).map { $0.make == "NIKON CORPORATION" } ?? true }
+        && (0..<exif(little: true).count).allSatisfy { ExportCamera.exif(exif(little: true).prefix($0)) == nil }
+    check(read == ["NIKON CORPORATION|NIKON Z f", "Panasonic|DC-S1H", "Panasonic|DC-S1H"] && cut,
+          "a clip's camera from Nikon's block or an EXIF block, and none from one cut short: \(read)")
+    let usable = ["Web / 2048", " .hidden. ", "a:b\\c*d?e\"f<g>h|i", "Ausflüge été", "Con", "lpt1.old", "Contax", "..", "  ", ""].map { ExportSubfolder.usable($0) ?? "none" }
+    check(usable == ["Web - 2048", "hidden", "a-b-c-d-e-f-g-h-i", "Ausflüge été", "_Con", "_lpt1.old", "Contax", "none", "none", "none"],
+          "names as a Mac and Windows can both have them, never a way out of the folder: \(usable)")
 }
 
 print("the preview's decode keeps to the light that was there")

@@ -63,10 +63,20 @@ struct ParamSlider: View {
     var decimals: Int = 2
     var unit: String = ""
     var help: String = ""
+    /// Most of its way for the low values, where a small step matters most
+    /// (`FinerLow`).
+    var isFinerLow = false
 
     @State private var isHovering = false
 
     private var isModified: Bool { abs(value - defaultValue) > 1e-9 }
+
+    /// Where the thumb is: the value itself, or its place along a finer way.
+    private var place: Binding<Double> {
+        guard isFinerLow else { return $value }
+        return Binding(get: { FinerLow.place(of: value, in: range) },
+                       set: { value = FinerLow.value(at: $0, in: range, decimals: decimals) })
+    }
 
     var body: some View {
         VStack(alignment: .leading, spacing: 2) {
@@ -82,9 +92,11 @@ struct ParamSlider: View {
                 Text(String(format: "%@%.\(decimals)f%@", value > 0 && defaultValue == 0 ? "+" : "", value + 0, unit))
                     .font(.panel(10, design: .monospaced))
                     .foregroundStyle(.secondary)
-                    .contentTransition(.numericText())
+                    // each value in place at once, in a reset's animation too:
+                    // rolled or faded, -9 to -10 drew the minus over the 10
+                    .transaction { $0.animation = nil }
             }
-            ResettingSlider(value: $value, range: range) {
+            ResettingSlider(value: place, range: isFinerLow ? 0...1 : range) {
                 withAnimation(.easeOut(duration: 0.15)) { value = defaultValue }
             }
             .controlSize(.panel(.mini))
@@ -256,7 +268,9 @@ struct ResettingSlider: View {
 struct ToolbarChoice<Value: CaseIterable & Hashable & RawRepresentable>: View
     where Value.RawValue == String, Value.AllCases: RandomAccessCollection {
     @Binding var selection: Value
-    var width: CGFloat = 130
+    /// The longest format, TIFF (16-bit), and no more: in the smallest window
+    /// the toolbar has room for little else.
+    var width: CGFloat = 98
 
     var body: some View {
         Button(action: popUp) {
@@ -307,7 +321,7 @@ struct ExportSizeChoice: View {
     @AppStorage(ExportSize.key) private var mode = ExportSize.fullSize
     @AppStorage(ExportSize.longEdgeKey) private var longEdge = ExportSize.standardLongEdge
     let setLongEdge: () -> Void
-    var width: CGFloat = 86
+    var width: CGFloat = 80
 
     private enum Choice { case fullSize, longEdge, setLongEdge }
 

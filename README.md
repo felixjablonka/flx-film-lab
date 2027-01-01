@@ -161,7 +161,8 @@ a video mode. That is where most of the work in this repository went.
   - print meters that read the frame the way a printer reads a negative;
   - slides viewed on a light table and white-balanced on the film base;
   - the print cropped, turned, mirrored and levelled, with the grain drawn on
-    the print as it is cut.
+    the print as it is cut;
+  - a border round it, in any colour, on a canvas of any proportion.
 
   spektrafilm's print side offers print exposure, the yellow and magenta
   filters, pre-flash, auto-compensation, and gamma factors that reshape the
@@ -299,6 +300,23 @@ unless the camera or an editor left one, and an exported clip's description.
 Settings chooses what it says: *Edited with FLX Film Lab.*, the film profile,
 the paper or print film and the camera filter, or nothing at all (*Settings*).
 
+**Export**, at the end of the toolbar, writes what is selected: the picture on
+screen, or, with several selected in the sidebar or the grid, those, one after
+another into a folder. A badge on the button says how many, the rejected ones
+left out, and a click opens a menu: **Export 4 Selected…** (⇧⌘E), or **Export
+Only This Picture…** (⌘E) for the one on screen alone. The keys, and **Export
+This Picture** and **Export Selected** in the File menu, do the same without it.
+The grid shows no one picture, so there Export writes the selection at once.
+
+While several are exported, a ring round the button fills. A click on it shows
+which picture it is at, about how long the rest will take, **Show in Finder**
+and **Stop**, which finishes the picture being written and leaves out the rest;
+left open, it says at the end how many were written, and what could not be and
+why. You can go on editing meanwhile. The Mac does not go to sleep by itself
+until the export is over, though it does if you close a laptop's lid, and
+quitting asks first. A clip's export works the same, its ring filling with the
+frames; stopped, the clip being written is not kept.
+
 Export and Export Selected first offer the picture's own folder, or a folder of
 your own set in Settings (*Settings*). The format and the size are chosen beside
 Export in the toolbar, and kept between launches. The size is **Full Size**, or a long edge in pixels, 2048 to
@@ -336,6 +354,8 @@ the pictures either side are decoded ahead, so the next is on screen at once.
   them: the slider in its head sets their size, and they widen to fill the
   window. Click, ⌘-click and ⇧-click select, the arrow keys move (⇧ extends),
   P, X and U flag, and All, Picks or No Rejects filter, as in the sidebar.
+  One the filter leaves out as it is flagged, by X under No Rejects, stays
+  selected, so U brings it back, and the arrow keys go on from its place.
   Selecting opens nothing, so culling decodes nothing. Return, Space or a
   double-click opens a picture in the editor, and Esc or Done goes back to the
   editor as it was. The pictures are 768 px on the long side: the camera's own
@@ -349,13 +369,26 @@ the pictures either side are decoded ahead, so the next is on screen at once.
   over a row, a flag and a cross show at its end: they pick and reject its
   picture, or the selection it is in, and unflag it again. The sidebar shows
   all of them, only the picks, or all but the rejects. A reject is dimmed and
-  left out of the batch actions; nothing is ever deleted.
+  left out of the batch actions; its file stays where it is until you choose
+  Delete Rejected.
+- **Delete Rejected.** With rejects in the folder, the grid's head has a
+  **Delete Rejected…** button, and the sidebar's a trash button beside the
+  count (it is in the ••• menu too). It takes all of the folder's rejects, not
+  only those selected or shown, says how many, and asks first. The files go to
+  the Trash with the settings saved beside them, and Finder's Put Back returns
+  them; opened again, the folder shows them with their settings, no longer
+  rejected. A rejected duplicate is deleted alone, its file staying, and a
+  rejected file stays while a duplicate of it is not rejected. Other files of
+  the same name, such as the JPEG of a RAW + JPEG pair, are left alone. What
+  cannot be moved, as on a drive with no Trash, stays and is named. Clips have
+  it too.
 - **Several at once.** ⌘-click and ⇧-click select several, ⌘A all of them.
   **Paste Settings to Selected** puts the copied settings on each, as Paste
   Settings puts them on one: each keeps its own masks, gradients and crop,
-  and has the paste as a step of its own undo history. **Export Selected**
-  (⇧⌘E) prints each at full size into a folder, one after another, in the
-  format and at the size Export writes and under the name Export gives it.
+  and has the paste as a step of its own undo history. **Export** in the
+  toolbar then prints each into a folder, one after another, in the format and
+  at the size chosen beside it and under the name it gives one alone
+  (*Opening and exporting*); the button's badge says how many.
   Each is metered on its own, so it prints as it would on screen, and a
   picture never opened gets the look on screen, its autos as opening it
   would set them.
@@ -411,8 +444,9 @@ files are written is a preference, not part of it.
 
 **Copy Settings** and **Paste Settings**, in the toolbar or ⇧⌘C and ⇧⌘V, take
 one image's settings onto another: film, paper, print or transparency, camera
-filter, every slider and auto, and white balance. Masks, gradients and the crop
-belong to the frame they were made for, so the image pasted onto keeps its own.
+filter, every slider and auto, the border, and white balance. Masks, gradients
+and the crop belong to the frame they were made for, so the image pasted onto
+keeps its own.
 
 **Presets** keep settings for later sessions. Save Settings as Preset…, in the
 toolbar's Presets menu beside Crop, saves what Copy Settings would copy under a
@@ -826,6 +860,12 @@ card has no sharp corners either), **oval** (three control points defining an
 affine frame, so tilt and shear are free), and **gradient** (the graduated card
 edge, where handle spacing *is* the softness). Any mask can be inverted.
 
+A polygon starts with four points and takes as many as its subject needs. Drag
+the white handle in its middle to move the whole of it. Drag a small dot on its
+outline, between two points, to add one there. Double-click a point to remove
+it, or right-click it for Delete Point, down to three. The outline is the mask's
+own edge, before its feather.
+
 Each mask carries stops, feather, and a **local grade** in ISO-R points —
 burning through a different filter, which on variable-contrast paper is what a
 hard-filter burn actually is.
@@ -847,8 +887,8 @@ in the inspector) shows the whole frame, turned and levelled, with the crop on
 it. Drag a corner or an edge to size the crop, or inside it to move it, then
 Done (Return) keeps it and Cancel (Escape) goes back.
 
-- **Proportions:** Original, 3:2, 4:3, 5:4, 65:24, Custom (any width to height)
-  or Free. The button beside them stands the crop up or lays it down. A fixed
+- **Proportions:** Original, 3:2, 4:3, 5:4, 1:1, 65:24, Custom (any width to
+  height) or Free. The button beside them stands the crop up or lays it down. A fixed
   proportion holds to the pixel at any size: drawn on the preview, a 4:5 crop
   exports at 4:5.
 - **Turns and mirrors:** a quarter turn either way (⌘[ and ⌘]), and mirrors left
@@ -878,6 +918,35 @@ the middle of the print as it stands.
 
 The crop belongs to its frame. It stays out of Copy and Paste Settings, out of
 a newly opened image, and out of LUTs. The Motion mode has none.
+
+## Border
+
+A border round the finished print, in Stills: Border, near the end of the
+inspector. The picture is laid in the middle of a canvas, whole; it is never
+cut to fit one.
+
+- **Canvas:** Even all round is as wide on every side. 1:1, 4:5, 5:4, 2:3, 3:2,
+  9:16, 16:9 or Custom (any width to height) is the shape of the picture with
+  its border, whatever the picture's own, so the border is wider on two sides.
+- **Colour:** white, black, or one of your own from the system's colour panel,
+  whose eyedropper takes one from the picture. The last one chosen is kept for
+  other pictures.
+- **Width:** how wide the border is where it is narrowest, up to half the
+  picture's short edge, in steps of 0.1 %. The slider gives thin borders most
+  of its way: the first percent has a seventh of it. At 0 a canvas of another
+  shape adds only the two bars it needs.
+
+The border is outside the picture. The film, the meters, the grain, bloom and
+glow and the histogram never see it. It is put away while the crop is drawn,
+and the small pictures in the sidebar and the grid go without. Export and
+Export Selected lay it round the print as the file is written: a long edge set
+beside Export is the whole file's, and at full size the picture keeps its own
+pixels, sample for sample. A colour the output space cannot hold is clipped to
+it, on screen as in the file.
+
+Copy and Paste Settings and presets carry the border, so one paste puts it on
+a whole selection, and a paste from a picture without one takes it off. A newly
+opened image has none.
 
 ## Grain
 
@@ -1019,11 +1088,33 @@ keeps it between launches. Its General tab:
   (*Performance*).
 - **Save settings beside images.** A `.flx` file beside each picture or clip
   (*A folder of pictures*).
+- **Updates.** Whether the app asks GitHub once a week for a newer version,
+  when it last asked, and Check Now (*Download*).
+
+Its Export tab:
+
 - **Export folder.** Where Export and Export Selected first offer to save, in
   Stills and Motion: the same folder as the picture or clip, as before, or a
   folder of your own, chosen there. The panel still lets you pick another for
   one export. A folder of your own that is not there, on a drive taken away,
   gives way to the picture's or clip's until it is back.
+- **Sub-folder.** One in that folder for the exports to go in: none, as before,
+  or one whose name you put together from parts, each added with a click and
+  dragged into the order you like: the dates of the first and the last shot, the
+  date of export, the source folder, the camera's brand, its model, the film,
+  and a text of your own. *20261224 Nikon Z f*, say, or *Christmas Kodak Portra
+  400*, with a space, a hyphen or an underscore between them. The dates shot are
+  those of the first and the last picture or clip in the source folder, by the
+  camera's own clock, whatever you export from it, and whenever, so a shoot
+  keeps its dates. With both, and *to* as your own text between them, a trip is
+  *20261224 to 20261226*, and a single day just *20261224*. A single date the
+  source folder's name begins with already is not repeated. Dates are written
+  *20261224*, in one of six other formats, or as the month alone, *202612*. The
+  panel opens in the sub-folder, made if it is not there, and an empty one is
+  taken away again if you cancel or save somewhere else. By camera or film,
+  Export Selected puts each picture or clip in the sub-folder for its own, in
+  the folder you choose. The camera is what the file says; a clip that names
+  none goes without.
 - **Comment in exported files.** What the comment in an exported picture or
   clip says: *Edited with FLX Film Lab.*, the film profile, the paper or print
   film (a slide or an instant print names none), the camera filter, each
@@ -1031,8 +1122,6 @@ keeps it between launches. Its General tab:
   film profile. With none ticked, nothing is written there, and a camera's own
   comment and description stay as they were either way (*Opening and
   exporting*).
-- **Updates.** Whether the app asks GitHub once a week for a newer version,
-  when it last asked, and Check Now (*Download*).
 
 Its Film & Paper tab:
 
@@ -1153,10 +1242,11 @@ its own, and otherwise log footage as QuickTime shows it. The flags work as
 there, and so does keeping each clip's look and flag between launches, in the
 library and, by the same setting, beside the clip. **Copy Look** and **Paste
 Look** (⇧⌘C, ⇧⌘V) take a grade from one clip to another, and from the sidebar
-to every clip selected; each keeps how its own footage is read. **Export
-Selected** (⇧⌘E) writes each clip selected, one after another, with its own
-look, in the format and for the displays chosen in the toolbar; a clip never
-opened gets the look on screen, metered for itself.
+to every clip selected; each keeps how its own footage is read. **Export**
+in the toolbar writes the clip on screen (⌘E), or, with several selected, asks:
+only that one, or each of them (⇧⌘E), one after another, with its own look, in
+the format and for the displays chosen in the toolbar; a clip never opened gets
+the look on screen, metered for itself.
 
 **Exposure, and slides.** At Exposure 0 a clip prints the way it was
 exposed. That suits a negative, which holds seven to nine stops above an 18%
@@ -1533,6 +1623,10 @@ For the crop they check the following:
   strong between the frame's pixels as on them;
 - crops keep their proportions, inside the picture;
 - the meters read only the crop.
+
+For the border they check that every canvas has its proportion to the pixel and
+the border its width, and that a TIFF or a PNG with one holds the picture's
+samples unchanged and the border's colour exactly, in every output space.
 
 ## Performance
 

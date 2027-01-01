@@ -12,7 +12,8 @@ import AppKit
 /// a menu, joins only those made by the same action. A quick repeat of the same
 /// change joins a step made with the button down: the second click of the
 /// double-click that resets a slider, so one ⌘Z takes the slider back to where
-/// it stood before both clicks. Two quick turns, or two masks added, stay two.
+/// it stood before both clicks. Two quick turns stay two, and so do two masks
+/// added or deleted, or a polygon's points added, moved or deleted.
 ///
 /// Each step holds the edits as they were before it and after it, so undoing a
 /// step puts back exactly what it started from, whatever it touched.
@@ -113,7 +114,7 @@ final class EditHistory<State: Equatable>: ObservableObject {
         let name = open.name ?? describe(open.before, after)
         var undo = stacks.undo
         var joined = false
-        if open.name == nil, let last = undo.last, let joinable, joinable.id == last.id,
+        if open.name == nil, !EditNames.standsAlone(name), let last = undo.last, let joinable, joinable.id == last.id,
            open.at < joinable.until, last.name == name, last.after == open.before {
             // A quick repeat of the same change belongs to the step before it,
             // and a repeat that undoes that step leaves nothing to undo.
@@ -285,9 +286,19 @@ enum EditNames {
             case "grainEnabled", "grainAmount": return "Grain"
             case "grainScale": return "Grain Size"
             case "glareEnabled", "glareAmount": return "Glare"
-            case "masks": return list(a.masks, b.masks, "Mask")
+            case "masks":
+                // A polygon with a point more, one less, one elsewhere, or all.
+                if a.masks.count == b.masks.count,
+                   let (was, now) = zip(a.masks, b.masks).first(where: {
+                       $0.id == $1.id && $1.shape == .polygon && $0.points != $1.points
+                   }) {
+                    let moved = zip(was.points, now.points).filter { $0 != $1 }.count
+                    return list(was.points, now.points, "Point", same: moved > 1 ? "Move Mask" : "Move Point")
+                }
+                return list(a.masks, b.masks, "Mask")
             case "effects": return "Bloom & Glow"
             case "curves": return "Curves"
+            case "border": return "Border"
             case "scanFilm": return "Print on Paper"
             case "normalizeToBase": return "Base White"
             case "outputColorSpace": return "Colour Space"
@@ -307,8 +318,14 @@ enum EditNames {
         return unique.count == 1 ? unique[0] : "Changes"
     }
 
-    private static func list<T>(_ a: [T], _ b: [T], _ noun: String) -> String {
-        b.count > a.count ? "Add \(noun)" : (b.count < a.count ? "Delete \(noun)" : noun)
+    /// Whether a step of that name added, deleted or moved something (`list`):
+    /// done again it is another one, never the second click of a reset.
+    static func standsAlone(_ name: String) -> Bool {
+        ["Add ", "Delete ", "Move "].contains { name.hasPrefix($0) }
+    }
+
+    private static func list<T>(_ a: [T], _ b: [T], _ noun: String, same: String? = nil) -> String {
+        b.count > a.count ? "Add \(noun)" : (b.count < a.count ? "Delete \(noun)" : same ?? noun)
     }
 
     private static func shape(_ a: FrameGeometry, _ b: FrameGeometry) -> String {

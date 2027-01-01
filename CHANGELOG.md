@@ -1,5 +1,55 @@
 # Changelog
 
+## 2.6.0 (2027-01-01)
+
+Version 2.6 adds a border round the print, polygon masks with as many points as
+a subject needs, and sub-folders for exports, puts exporting behind one button,
+and deletes a folder's rejects, on the Mac and on Windows.
+
+### New
+- **A border round the print,** in a section of its own near the end of the
+  Stills inspector. The canvas is as wide on every side, one of seven
+  proportions, or any you type, so that the border can be wider on two sides
+  than on the others. White, black or a colour of your own, and up to half the
+  picture's short edge wide, with most of the slider for the thin ones. The
+  picture is never cut, and the film, the meters, the grain and the histogram
+  are as without one. Copy and Paste Settings and presets carry it.
+- **More points for a polygon mask.** Drag a small dot on its outline to add
+  one there; double-click a point, or right-click it, to remove it, down to
+  three. A handle in the middle moves the whole mask. Each is one step to undo.
+- **Exports into a sub-folder of their own,** made as you export. Settings has an
+  Export tab, where its name is put together from parts in any order: the date
+  of the folder's first and last shot, the source folder, the date of export,
+  the camera's brand and model, the film, and words of your own. A date is
+  written in one of eight formats. By camera or film, several exported at once
+  are sorted into one for each.
+- **Delete Rejected,** for pictures and clips, in the sidebar and the grid. It
+  says how many, asks first, and moves them with their settings files to the
+  Trash or the Recycle Bin. Nothing is deleted outright: what cannot be moved
+  there stays, and is named.
+- **1:1 in the crop menu.**
+
+### Changed
+- **One Export button,** in the toolbar, writes the picture or clip on screen, or
+  those selected, and asks which is meant where both are possible. Command-E on
+  the Mac and Ctrl+E on Windows write the one on screen whatever is selected.
+- **Long exports:** a ring round the button fills as the export goes, and a click
+  on it shows how far it is, the time left, and Stop. The computer stays awake
+  until it is over, and quitting meanwhile asks first.
+
+### Fixed
+- **A polygon mask's outline is where the mask is.** The mask is filled along a
+  curve through its points, but straight lines were drawn between them. Prints
+  and exports are as before.
+- **Culling under a filter:** after a picture is rejected under No Rejects, or
+  unpicked under Picks, the arrow keys go on from where it was instead of from
+  the folder's first picture.
+- **A slider's digits no longer overlap** as its value changes, on the Mac.
+- **Export stays in the toolbar** in the smallest window, on the Mac.
+- **Dodge & Burn's buttons** no longer push the inspector's right edge out of view
+  once there is a mask, on Windows.
+- **A duplicate of a clip** plays with its sound, on Windows.
+
 ## 2.5.1 (2026-12-24)
 
 Version 2.5.1 fixes two faults of the Mac app: a hang as it opened a folder,

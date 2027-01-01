@@ -256,6 +256,8 @@ Recipe recipeFromJson(const QJsonObject &o)
     read(o, "filmFormat", r.filmFormat);
     if (o.value("processingTemperature").isDouble())
         r.processingTemperature = o.value("processingTemperature").toDouble();
+    if (o.value("border").isObject())
+        r.border = printBorderFromJson(o.value("border").toObject());
     return r;
 }
 
@@ -395,5 +397,7 @@ QJsonObject recipeToJson(const Recipe &r)
         o.insert("effects", glowLookToJson(*r.effects));
     if (r.curves)
         o.insert("curves", printCurvesToJson(*r.curves));
+    if (r.border)
+        o.insert("border", printBorderToJson(*r.border));
     return o;
 }

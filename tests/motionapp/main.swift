@@ -171,6 +171,9 @@ func run() async throws {
     m.look.export.codec = .hevc10
     m.export(to: out)
     check(m.isExporting, "is under way")
+    let quitting = ExportsUnderWay(stills: DocumentModel(library: scratchLibrary()), motion: m)
+    check(m.singleExport?.current == out.lastPathComponent && quitting.question?.title == "A clip is still being exported.",
+          "the toolbar's button shows it, and quitting asks: \(quitting.question?.title ?? "nothing")")
     m.open(a)
     check(await settled(m) && FileManager.default.fileExists(atPath: out.path) && m.clip?.url == a,
           "writes the file, while another clip opens in the meantime")
@@ -432,10 +435,33 @@ func clipFolders() async throws {
         try fm.createDirectory(at: exports, withIntermediateDirectories: true)
         let prefs = UserDefaults.standard
         func path(_ url: URL?) -> String? { url?.resolvingSymlinksInPath().path }
-        let byClip = path(m.exportFolder) == path(dir) && path(m.exportSelectedFolder) == path(dir)
+        // what each panel opens in
+        @MainActor func starts() async -> [ExportStart] {
+            var found: [ExportStart] = []
+            m.startExport { s in MainActor.assumeIsolated { found.append(s) } }
+            _ = await waitUntil(m) { found.count == 1 }
+            m.startSelectedExport { s in MainActor.assumeIsolated { found.append(s) } }
+            _ = await waitUntil(m) { found.count == 2 }
+            return found
+        }
+        let atFirst = await starts()
+        let byClip = atFirst.map { path($0.folder) } == [path(dir), path(dir)]
         prefs.set(ExportDestination.ownFolder.rawValue, forKey: ExportDestination.key)
         prefs.set(exports.path, forKey: ExportDestination.folderKey)
-        let own = path(m.exportFolder) == path(exports) && path(m.exportSelectedFolder) == path(exports)
+        let inOwn = await starts()
+        let own = inOwn.map { path($0.folder) } == [path(exports), path(exports)]
+        // and a sub-folder of it (ExportSubfolder): the day the first clip of
+        // the folder was shot, its movie's creation time here
+        prefs.set("shot+source", forKey: ExportSubfolder.key)
+        let first = FolderBrowser.shotDates(m.browser.items.map(\.url), kind: .clips).values.min()
+        let name = first.map { ExportSubfolder.DateStyle.compact.text(.init($0)) + " " + dir.lastPathComponent }
+        let byDay = await starts()
+        check(name != nil && byDay.map { $0.folder?.lastPathComponent } == [name, name]
+              && byDay.first?.made != nil && byDay.last?.made == nil,
+              "or in a sub-folder named after the day its first clip was shot: \(byDay.map { $0.folder?.lastPathComponent ?? "none" })")
+        byDay.first?.tidy()
+        check((try? fm.contentsOfDirectory(atPath: exports.path)) == [], "taken away again with nothing in it")
+        prefs.removeObject(forKey: ExportSubfolder.key)
         prefs.removeObject(forKey: ExportDestination.key)
         prefs.removeObject(forKey: ExportDestination.folderKey)
         check(byClip && own, "Export and Export Selected open in the clip's folder, or a folder of one's own when Settings has one")
@@ -499,10 +525,25 @@ func clipFolders() async throws {
     m2.browser.selection = [b, c, d]
     m2.exportSelected(to: out)
     check(m2.browser.batch?.total == 2, "two to write: the reject left out")
+    check(m2.browser.batch?.weights.count == 2 && m2.singleExport == nil, "weighed by their files: \(m2.browser.batch?.weights ?? [])")
     check(await waitUntil(m2, timeout: 120) { m2.browser.batch == nil }, "the batch finishes")
+    check(m2.browser.result?.title == "Exported 2 clips" && !m2.isExporting, "and says so: \(m2.browser.result?.title ?? "nothing")")
     let made = ((try? fm.contentsOfDirectory(atPath: out.path)) ?? []).sorted()
     let expected = ["B \(short("kodak_vision3_250d")).mov", "D \(short("fujifilm_eterna_500t")).mov"].sorted()
     check(made == expected, "each with its own look, the one never opened with the look on screen: \(made)")
+    // by film: each into its own film's sub-folder
+    UserDefaults.standard.set("film", forKey: ExportSubfolder.key)
+    var start: ExportStart?
+    m2.startSelectedExport { s in MainActor.assumeIsolated { start = s } }
+    let byFilm = scratch.appendingPathComponent("graded by film")
+    try fm.createDirectory(at: byFilm, withIntermediateDirectories: true)
+    m2.exportSelected(to: byFilm, start: start ?? .init())
+    _ = await waitUntil(m2, timeout: 120) { m2.browser.batch == nil }
+    UserDefaults.standard.removeObject(forKey: ExportSubfolder.key)
+    let sorted = ((try? fm.subpathsOfDirectory(atPath: byFilm.path)) ?? []).filter { $0.hasSuffix(".mov") }.sorted()
+    check(sorted.count == 2 && Set(sorted.map { ($0 as NSString).deletingLastPathComponent }).count == 2
+          && sorted.map { ($0 as NSString).lastPathComponent }.sorted() == expected,
+          "sorted by film, each in its film's sub-folder: \(sorted)")
     let tracks = (try? await AVURLAsset(url: out.appendingPathComponent(expected[0])).loadTracks(withMediaType: .video)) ?? []
     check(tracks.count == 1, "a clip that plays")
 
@@ -524,6 +565,28 @@ func clipFolders() async throws {
     check(await settled(m2) && m2.item == fileB && !m2.browser.items.map(\.name).contains("B.mov 2")
               && m2.look.recipe.filmStock == "kodak_vision3_250d",
           "deleted, its clip comes back on screen with its own look")
+
+    print("delete the rejected clips")
+    let bin = scratch.appendingPathComponent("clips-trash")
+    try fm.createDirectory(at: bin, withIntermediateDirectories: true)
+    m2.library.discard = { try FileManager.default.moveItem(at: $0, to: bin.appendingPathComponent($0.lastPathComponent)) }
+    let all = m2.browser.items.map(\.url)
+    m2.flag(nil, for: all)
+    m2.flag(.reject, for: [fileB])
+    let failed = await m2.deleteRejected(m2.browser.rejectedPlan)
+    check(await settled(m2) && failed.isEmpty && m2.item?.lastPathComponent == "C.mov" && m2.clip?.url.lastPathComponent == "C.mov"
+              && m2.browser.items.map(\.name) == ["A.mov", "C.mov", "D.mov"] && !fm.fileExists(atPath: b.path)
+              && fm.fileExists(atPath: bin.appendingPathComponent("B.mov").path),
+          "the clip on screen in the Trash, the next one plays: \(m2.browser.items.map(\.name))")
+    m2.flag(.reject, for: m2.browser.items.map(\.url))
+    _ = await m2.deleteRejected(m2.browser.rejectedPlan)
+    check(m2.item == nil && m2.clip == nil && m2.browser.items.isEmpty && m2.playback.player.currentItem == nil
+              && m2.playback.duration == 0 && m2.reading == nil && m2.browser.current == nil,
+          "all of them gone, no clip is on screen and the player holds none")
+    try fm.moveItem(at: bin.appendingPathComponent("B.mov"), to: b)
+    m2.openFolder(dir)
+    check(await settled(m2) && m2.item == fileB && m2.look.recipe.filmStock == "kodak_vision3_250d" && m2.browser.flags.isEmpty,
+          "put back, it plays with its own look and is no reject")
 }
 
 /// The sidebar's picture of a clip with a look of its own: its frame graded

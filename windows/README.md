@@ -162,6 +162,17 @@ reduction smearing colour at a high ISO, where the port has a noise reduction
 of its own (below), and a hang opening a folder sorted by date shot. Only the
 version follows, and flxdecode, which takes RawLoader's new amounts.
 
+Followed to the Mac's 2.6.0: Delete Rejected (`app/Rejects.h`, `app/RecycleBin`;
+Windows moves no file that is open, so the exposure meter and the sidebar's
+frames let go of one on its way, `ImageLibrary::isLeaving`), the arrow
+keys going on from a picture the filter leaves out (`app/PlaceList.h`), the
+sub-folder exports go in, with the export settings in a tab of their own, one
+Export button for what is selected, with its progress round it
+(`app/ExportButton`, `app/ExportProgress`), 1:1 in the crop menu, a border
+round the print (`engine/PrintBorder`, `app/BorderControls`), and as many points
+as a polygon mask needs, its outline drawn where the mask is
+(`maskraster::polygonOutline`), as the Mac's.
+
 Past 12 MP the intermediates are half precision, as the Mac's. The shaped
 print (`apply_geometry`), dodge & burn (MaskRasterizer) and Glow's effects
 (Core Image kernels on the Mac) are ported with the app (below), and the RAW
@@ -184,18 +195,28 @@ the Mac's Lanczos-3 held to the light under its main lobe, step for step.
 Rendered pictures (JPEG, PNG) open too, read colour-managed into the working
 space as the Mac reads them. Crop & Straighten is the Mac's: turns, mirrors,
 levelling (by the slider, or a line drawn along the horizon), crops of fixed
-or free proportions dragged on the whole frame, the film exposed and
+or free proportions dragged on the whole frame (1:1 is kept as the custom crop
+of 1 to 1 it is, `CropChoice`), the film exposed and
 developed whole and the print made at the crop's own size with its grain
 drawn after (`apply_geometry`), the meters reading the upright crop.
 Graduated exposure and dodge & burn are the Mac's too: gradients and ovals given to
 the film at capture, masks (polygons, ovals, gradient cards, feathered,
 inverted, with a local grade) rasterised on the CPU into the 1024-pixel map
 the print kernel reads, each mask's coverage kept while only its strength
-moves; all drawn and dragged on the canvas through the print's shape.
+moves; all drawn and dragged on the canvas through the print's shape. A
+polygon's outline is the curve the mask is filled along; a dot dragged off it is
+another point, a double-click or Delete Point takes one away, down to three, and
+the handle in its middle carries the whole.
 Bloom & Glow are Glow's kernels on the GPU (`effects_*.comp`): bloom's
 highlights selected in display values, blurred with their selection and
 blended back, its haze, glow and Glow's halation added in linear light,
-their sizes the frame's long edge's. Exports carry the photograph's EXIF
+their sizes the frame's long edge's. The border is outside all of that: the
+engine is given the recipe without it (`Recipe::withoutBorder`), so a change to
+it prints nothing again, the canvas draws it, and `writeExport` lays it round
+the encoded pixels, which stay sample for sample what they were. Its colour
+goes through matrices of the port's own (`PrintBorder::components`), within
+0.0002 of ColorSync's, and one's own is picked in Qt's colour window, not
+Windows', which shows nothing until its OK. Exports carry the photograph's EXIF
 as the Mac's do: the camera and lens (a lens the file does not name from
 its LensInfo, as ImageIO names it), the exposure, the date, the credits and
 a GPS position where there is one, the orientation reset to upright; in a
@@ -264,7 +285,7 @@ Shift-click, Up and Down (Shift extends), Ctrl+A, Ctrl+Up and Ctrl+Down from
 anywhere, View > Sidebar (Ctrl+Shift+S). P picks, X rejects and U unflags,
 as do the flag and the cross a row shows under the pointer (on its picture,
 or the selection it is in); All, Picks or No Rejects; a reject is dimmed and
-left out of batches, never deleted. A row's picture is the camera's own preview, the smallest the RAW
+left out of batches, its file staying where it is until Delete Rejected. A row's picture is the camera's own preview, the smallest the RAW
 embeds that fills it (LibRaw's list of them); a picture with settings of its
 own shows its print, taken from the screen when it is left or made on an
 engine of its own in the background, and a clip its frame as a player shows
@@ -290,7 +311,10 @@ folder in a grid where the sidebar, the editor and the inspector were
 (`FolderGrid`, as the Mac's `FolderGrid.swift`): larger pictures, as many to a
 row as the slider in its head allows, widened to fill the window, selected and
 flagged as in the sidebar (click, Ctrl- and Shift-click, the arrow keys, P, X
-and U, a cell's pick and reject buttons). Selecting opens nothing, so culling
+and U, a cell's pick and reject buttons). One the filter leaves out as it is
+flagged, by X under No Rejects, stays selected, so U brings it back, and the
+arrow keys go on from its place, there and in the sidebar (`PlaceList`,
+`FolderBrowser::place`). Selecting opens nothing, so culling
 decodes nothing; Return, Space or a double click opens a picture in the
 editor, Esc or Done goes back to it as it was. Its pictures are 768 px on the
 long side, from a store of their own (`FolderBrowser::gridThumbnails`, at most
@@ -311,6 +335,23 @@ file share one decode and switch without decoding again. Delete Duplicate…
 takes one away, never the file, and keeps it deleted (`"removed": true`, as
 the Mac writes it), so no older sidecar brings it back.
 
+With rejects in the folder, the grid's head has a Delete Rejected… button and
+the sidebar's a bin beside the count (it is in the ••• menu too). It takes all
+of the folder's rejects, not only those selected or shown, says how many and
+asks first (`Rejects.h`, as the Mac's `Rejects.swift`). The files go to the
+Recycle Bin with the settings saved beside them, from where Explorer restores
+them; the folder then shows them with their settings, no longer rejected. A
+rejected duplicate is deleted alone, its file staying, and a rejected file
+stays while a duplicate of it is not rejected. Other files of the same name,
+the JPEG of a RAW + JPEG pair, are left alone. Nothing is deleted outright
+(`RecycleBin`, over Qt's `moveToTrash`, which refuses what Windows would
+delete rather than recycle): on a drive with no bin, with the bin turned off
+or too small for the file, or with the file open elsewhere after three
+seconds, the file stays, still rejected, and is named with the reason. The
+picture on screen gives way to the next that stays; a clip on screen is let go
+of first, as Windows moves no file that is open. With nothing left the window
+is as at launch.
+
 Each picture's settings and flag, and each clip's look and flag, are kept
 between launches in a library in `%APPDATA%\FLX Film Lab\Library`, one file
 per folder (`ImageLibrary`); a folder moved or renamed is found again by its
@@ -326,7 +367,17 @@ its own history), Copy Look and Paste Look in Motion (Ctrl+Shift+C and V),
 and Export Selected (Ctrl+Shift+E): each picture printed at full size on an
 engine of its own and written at Export's size, metered on its own preview-sized decode, one after
 another, or each clip written with its own look, a picture or clip never
-opened taking the look on screen; progress and Stop in the sidebar.
+opened taking the look on screen. The toolbar's Export (`app/ExportButton`)
+writes what is selected, in the editor and in the grid: the one on screen, or
+with several selected those, their number a badge on its corner, rejects left
+out. With several selected a click asks which, in a menu under it: those
+(Ctrl+Shift+E), or only the one on screen (Ctrl+E); not in the grid, which shows
+no one picture. While an export of
+several runs, or a clip's, a line round the button fills, a click opens a panel
+with how many are done, the time left and Stop, and in the grid the panel opens
+by itself if something could not be written. Quitting meanwhile asks first, and
+the PC is kept from going to sleep by itself (`StayAwake`); a closed lid still
+sleeps, and a laptop on battery may after a while.
 
 The previews are colour-managed for the monitor the window is on, as macOS
 manages every window of the Mac app (`DisplayColour`). Windows shows an app's
@@ -345,43 +396,60 @@ writes every monitor's colour mode and profile. The conversion runs on the
 render threads (2.6 ms for a 2560 px preview on the M4 Pro); exports are
 untouched, as they carry their own profile. HDR is left to Windows for now.
 
-File > Settings (Ctrl+,) is the Mac's Settings window (`SettingsDialog`):
-what belongs to the app rather than to a picture, kept between launches and
-applied at once. Text size (Standard, Larger, Largest) makes the inspectors
-and the sidebars 15 or 30 % larger as a whole, their type, controls, widths
-and spacing together (`theme::px`, the panel fonts), as the Mac's does; the
-toolbar, the canvas, the transport bar and the dialogs keep their size. The
-panels are made again at the new size in their places, each section open or
-closed as it was left, so nothing they show is lost. Control names
-(Photographic or Darkroom, the Stills sliders; Motion's keep the
-photographic names, as on the Mac), Preview size, Save settings beside
-images, and the monitor's colour are there too, the Export Folder
-(`ExportDestination`, the Mac's): where Export and Export Selected first
-offer to save, the folder of the picture or clip, as before, or a folder of
-one's own while it is there, the dialog free to choose another for one
-export; and the Comment in Exported
-Files (`ExportComment`, `engine/Provenance`): what an exported picture's EXIF
-comment says, and its description where the camera left none, and an
-exported clip's description, "Edited with FLX Film Lab. Film profile: Kodak
-Tri-X 400; camera filter: Red, Wratten 25; paper: Ilford Multigrade RC
-Deluxe", the credit, the film, the filter and the paper each switched on or
-off (without the credit it starts at the film; a motion picture film names
-its print film; a slide seen as one and an instant print name no paper),
-with none on nothing written there; and Updates (`UpdateCheck`, under the
-Mac's keys), whether the app asks GitHub once a week for a newer version, when
-it last asked, and Check Now. Help > Check for Updates… asks at any time; a
-newer version's dialog shows its release notes and Download opens its
-installer, which updates the app in place, and `--check-for-updates` asks from
-the command line and prints what it found. The inspector's Output
-section keeps the picture's own colour space and gamut compression. Its Film
-& Paper tab is the Mac's (`NewPictures`, `PaperRule` in `engine/Packs`,
-`startingRecipe` and `pickingFilm` in `engine/SetupBuilder`): what a picture
-with no settings of its own opens with, the look of the picture before or the
-default film and paper (Portra 400 on Portra Endura unless set, the first
-picture after launch either way); and when the film changes, the paper
-following the film, each its own paper or print film, or staying with the
-kind of film, colour, motion picture or black and white, the paper last used
-with a kind coming back, in Stills and Motion alike. The settings are the
+File > Settings (Ctrl+,) is the Mac's Settings window (`SettingsDialog`): what
+belongs to the app rather than to a picture, kept between launches and applied
+at once; a page taller than the screen scrolls. Text size (Standard, Larger,
+Largest) makes the inspectors and the sidebars 15 or 30 % larger as a whole,
+their type, controls, widths and spacing together (`theme::px`, the panel
+fonts), as the Mac's does; the toolbar, the canvas, the transport bar and the
+dialogs keep their size. The panels are made again at the new size in their
+places, each section open or closed as it was left, so nothing they show is
+lost. Control names (Photographic or Darkroom, the Stills sliders; Motion's
+keep the photographic names, as on the Mac), Preview size, Save settings
+beside images, and the monitor's colour are there too, and Updates
+(`UpdateCheck`, under the Mac's keys), whether the app asks GitHub once a week
+for a newer version, when it last asked, and Check Now. Help > Check for
+Updates… asks at any time; a newer version's dialog shows its release notes
+and Download opens its installer, which updates the app in place, and
+`--check-for-updates` asks from the command line and prints what it found. The
+inspector's Output section keeps the picture's own colour space and gamut
+compression.
+
+Its Export tab has the Export Folder (`ExportDestination`, the Mac's): where
+Export and Export Selected first offer to save, the folder of the picture or
+clip, as before, or a folder of one's own while it is there, the dialog free
+to choose another for one export; the Sub-folder of it (`app/ExportSubfolder`,
+the Mac's, under its keys): none, as before, or one whose name is put together
+from parts (`app/SubfolderNameEditor`), each added with a click, dragged into
+order and taken out by its cross: the dates its first and its last picture or
+clip were shot, the date of export, the source folder, the camera's brand and
+its model, the film, and a text of one's own, with a space, a hyphen or an
+underscore between them and a date in one of eight formats, the month alone
+among them. It is made as the dialog opens in it and taken away again if
+nothing came to be in it; by camera or film Export Selected sorts what it
+writes into one for each. From the first day to the last is written whole, or,
+shot on one day, as that day, without the text of one's own between. The dates
+are read by LibRaw beside the main thread; a file OneDrive keeps in the cloud
+goes by its own date rather than be downloaded. The camera
+(`app/ExportCamera`) is LibRaw's for a picture, named as the Mac names it, and
+for a clip QuickTime's, a Sony camera's, Nikon's own block's or that of an
+EXIF block in its header. And the Comment in Exported Files (`ExportComment`,
+`engine/Provenance`): what an exported picture's EXIF comment says, and its
+description where the camera left none, and an exported clip's description,
+"Edited with FLX Film Lab. Film profile: Kodak Tri-X 400; camera filter: Red,
+Wratten 25; paper: Ilford Multigrade RC Deluxe", the credit, the film, the
+filter and the paper each switched on or off (without the credit it starts at
+the film; a motion picture film names its print film; a slide seen as one and
+an instant print name no paper), with none on nothing written there.
+
+Its Film & Paper tab is the Mac's (`NewPictures`, `PaperRule` in
+`engine/Packs`, `startingRecipe` and `pickingFilm` in `engine/SetupBuilder`):
+what a picture with no settings of its own opens with, the look of the picture
+before or the default film and paper (Portra 400 on Portra Endura unless set,
+the first picture after launch either way); and when the film changes, the
+paper following the film, each its own paper or print film, or staying with
+the kind of film, colour, motion picture or black and white, the paper last
+used with a kind coming back, in Stills and Motion alike. The settings are the
 Mac's, under its names (`newPictures`, `defaultFilm`, `defaultPaper`,
 `paperRule`, `papersByKind`).
 
@@ -509,16 +577,58 @@ clips' dates from their headers, a log clip's tag read in such a folder too;
 and duplicates: one listed after its file with its settings and flag,
 its own settings, flag, sidecar and history, Next in Folder, a duplicate of
 a duplicate, their exports' names, found from sidecars alone, deleted and
-kept deleted, one on screen deleted, and a clip's; and the grid: its pictures
+kept deleted, one on screen deleted, and a clip's, with its file's sound; the
+keys' place under No Rejects, by key presses in the sidebar and the grid; and
+Delete Rejected, a folder of the test's standing in for the bin: its buttons
+there only with rejects and moving nothing, what it asks, Cancel, the files
+gone with the settings beside them, a file with a wanted duplicate staying, a
+JPEG left alone, the next picture on screen, one restored coming back with its
+settings, one the bin will not take staying and named, the grid's cursor on
+the next, all of them gone, and clips likewise (on Windows, one file of its
+own goes to the real bin too; `FLX_SELF_TEST_PART=rejects` runs this, the
+keys' place and the duplicates alone, and `FLX_SELF_TEST_PART=bin` with
+`FLX_SELF_TEST_BIN` naming folders, semicolons between them, a picture and a
+clip that is playing in each, with the real bin: a drive of its own, a share, a
+drive whose bin is too small); and the grid: its pictures
 at 768 px, an edited one's print after the sidebar's, cells filling the
 window, P and U, the arrow keys opening nothing, Return opening the picture,
-its pictures let go on close, Esc; and Check for Updates
-without the network: GitHub's answer read, versions compared, the week
-between checks, Skip This Version, the dialog with the notes, the Help
-menu's item and Settings' switch (158 checks on the Mac build, all passing on
-Metal, which only reports the menus; Direct3D 12 adds four, the menus' names
-at each text size). `--text-size
-SIZE` shows the panels at a text size for one run, without keeping it.
+its pictures let go on close, Esc; the sub-folder exports go in, through the
+dialogs themselves, Qt's own there (`FLX_SELF_TEST_PART=exports` runs this
+alone); the toolbar's Export: the badge and what it leaves out, the menu and the
+dialog each of its two opens, no menu for one or in the grid, nothing in the
+toolbar moved or cut short in the smallest window, the panel and Stop, the
+question when quitting, one selected in the grid, an export that fails there,
+the PC kept awake only meanwhile, and 1:1 in the crop menu
+(`FLX_SELF_TEST_PART=button` runs these alone); the border: its section closed
+between Film Character and Output, each control by clicks and a drag, every
+tenth of a percent up to 1 % within the slider's reach (`app/FinerLow.h`), one
+step to undo each and nothing printed again, its canvas and colour as drawn, the
+colour window, a TIFF and PNGs with one against those without, the long edge,
+and none while the crop is drawn or on the next picture until Paste Settings
+brings it, then every row of both inspectors within its panel's width at each
+text size, with a mask and a gradient chosen (`FLX_SELF_TEST_PART=border` runs
+these alone); a polygon mask's points: a dot dragged out to one, one moved,
+double-clicked away or deleted by its menu, all of it moved by its middle, each
+one step to undo, never fewer than three, the outline where the mask's edge is,
+on a turned print and inside
+borders of three widths too, and an oval as before (`FLX_SELF_TEST_PART=masks`
+runs these alone); and Check for Updates
+without the network: GitHub's answer read,
+versions compared, the week between checks, Skip This Version, the dialog with
+the notes, the Help menu's item and Settings' switch (301 checks on the Mac
+build, all passing on Metal, which only reports the menus; on Windows, on
+Direct3D 12, six more: the menus' names at each text size and the real bin).
+`FLX_SELF_TEST_PART` with
+`rest`, `button`, `exports`, `rejects`, `border` and `masks` runs all of it in
+six, side by side, each with a DIR of its own, and no more than two at once on
+one graphics card: five made Windows reset NVIDIA's driver. `rest` has a check
+with a limit of 300 ms (stepping never shows a load) that fails when others run
+beside it, and is then run again by itself. On a desktop, in a window,
+`FLX_SELF_TEST_POINTER=1` has `masks` and `border` use Windows' own pointer
+(`QT_SCALE_FACTOR` for a display's scaling), and `FLX_SELF_TEST_PART=native`
+answers Windows' own Export dialogs: hands off the mouse meanwhile, a move of it
+stops them. `--text-size SIZE` shows the panels at a text size
+for one run, without keeping it.
 
 A slider's tick at the 2560 px preview, all of it (meters, setup, GPU,
 readback, the image), on DSC_0871 with Portra 400 on Endura:

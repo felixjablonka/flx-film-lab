@@ -7,15 +7,34 @@
 #include "Thumbnails.h"
 
 #include <QCollator>
+#include <QCursor>
 #include <QDateTime>
 #include <QDir>
+#include <QEventLoop>
 #include <QFile>
 #include <QFileInfo>
+#include <QGuiApplication>
 
 #include <algorithm>
 #include <atomic>
 #include <limits>
 #include <thread>
+#include <tuple>
+
+#if defined(Q_OS_WIN)
+#ifndef WIN32_LEAN_AND_MEAN
+#define WIN32_LEAN_AND_MEAN
+#endif
+#ifndef NOMINMAX
+#define NOMINMAX
+#endif
+#include <windows.h>
+// words of ours that windows.h makes macros of
+#undef near
+#undef far
+#elif defined(Q_OS_MACOS)
+#include <sys/stat.h>
+#endif
 
 namespace {
 
@@ -146,6 +165,96 @@ std::map<QString, qint64> FolderBrowser::shotDates(const std::vector<QString> &p
     return dates;
 }
 
+bool FolderBrowser::isInCloudOnly(const QString &path)
+{
+#if defined(Q_OS_WIN)
+    const QString native = QDir::toNativeSeparators(path);
+    const DWORD attributes = GetFileAttributesW(reinterpret_cast<const wchar_t *>(native.utf16()));
+    // FILE_ATTRIBUTE_RECALL_ON_OPEN and _ON_DATA_ACCESS, which older headers lack
+    return attributes != INVALID_FILE_ATTRIBUTES && (attributes & (FILE_ATTRIBUTE_OFFLINE | 0x00040000 | 0x00400000));
+#elif defined(Q_OS_MACOS)
+    struct stat info;
+    return lstat(QFile::encodeName(path).constData(), &info) == 0 && (info.st_flags & SF_DATALESS);
+#else
+    Q_UNUSED(path);
+    return false;
+#endif
+}
+
+std::pair<QDate, QDate> FolderBrowser::shotDays(const std::vector<QString> &files, Kind kind)
+{
+    std::vector<QString> here;
+    std::optional<qint64> first, last;
+    const auto count = [&](qint64 when) {
+        first = std::min(first.value_or(when), when);
+        last = std::max(last.value_or(when), when);
+    };
+    for (const QString &file : files) {
+        if (!isInCloudOnly(file)) {
+            here.push_back(file);
+            continue;
+        }
+        // copied, a file on Windows is made anew but keeps when it was written
+        const QFileInfo info(file);
+        const qint64 written = info.lastModified().toSecsSinceEpoch();
+        const qint64 made = info.birthTime().isValid() ? info.birthTime().toSecsSinceEpoch() : written;
+        count(std::min(made, written));
+    }
+    for (const auto &[path, when] : shotDates(here, kind))
+        count(when);
+    // LibRaw reads the camera's clock as this PC's time, so its day is the
+    // camera's own
+    if (!first)
+        return {};
+    return {QDateTime::fromSecsSinceEpoch(*first).date(), QDateTime::fromSecsSinceEpoch(*last).date()};
+}
+
+ExportCamera FolderBrowser::pictureCamera(const QString &path)
+{
+    const auto [make, model] = cameraWithLibRaw(path.toStdString());
+    return ExportCamera::named(QString::fromStdString(make), QString::fromStdString(model));
+}
+
+ExportStart FolderBrowser::startExport(const QString &source, const QString &item, const std::optional<One> &one)
+{
+    const QString base = exportStartFolder(source);
+    SubfolderNaming naming = SubfolderNaming::current(source);
+    if (one)
+        naming.film = one->film;
+    std::vector<QString> files;
+    const bool needsShot = naming.subfolder.readsShot() && !source.isEmpty();
+    if (needsShot) {
+        const std::vector<Item> listed = source == m_folder && !m_items.empty() ? m_items : listing(source, m_kind);
+        for (const Item &i : listed)
+            if (duplicates::file(i.path) == i.path)
+                files.push_back(i.path);
+        if (files.empty() && !item.isEmpty())
+            files.push_back(duplicates::file(item));
+    }
+    const bool readsShot = needsShot && (!m_daysShot || m_daysShot->first != files);
+    const bool readsCamera = one && one->camera && naming.subfolder.namesCamera();
+    if (readsShot || readsCamera) {
+        std::pair<QDate, QDate> days;
+        QEventLoop loop;
+        QGuiApplication::setOverrideCursor(Qt::WaitCursor);
+        std::thread reader([&] {
+            if (readsShot)
+                days = shotDays(files, m_kind);
+            if (readsCamera)
+                naming.camera = one->camera();
+            QMetaObject::invokeMethod(&loop, &QEventLoop::quit, Qt::QueuedConnection);
+        });
+        loop.exec(QEventLoop::ExcludeUserInputEvents);
+        reader.join();
+        QGuiApplication::restoreOverrideCursor();
+        if (readsShot)
+            m_daysShot.emplace(files, days);
+    }
+    if (needsShot)
+        std::tie(naming.shot, naming.last) = m_daysShot->second;
+    return !one && !naming.subfolder.kinds().isEmpty() ? ExportStart::sorting(naming, base) : ExportStart(naming, base);
+}
+
 std::optional<qint64> FolderBrowser::movieDate(const QString &path)
 {
     QFile file(path);
@@ -255,8 +364,85 @@ void FolderBrowser::setBatch(std::optional<Batch> batch)
 {
     if (batch == m_batch)
         return;
+    if (batch && !m_batch)
+        m_result.reset();
     m_batch = std::move(batch);
+    m_awake.set(m_batch.has_value());
     emit stateChanged();
+}
+
+void FolderBrowser::advanceBatch(int done, const QString &current)
+{
+    if (!m_batch)
+        return;
+    Batch next = *m_batch;
+    next.done = done;
+    next.current = current;
+    setBatch(next);
+}
+
+void FolderBrowser::setResult(std::optional<ExportResult> result)
+{
+    if (result == m_result)
+        return;
+    m_result = std::move(result);
+    emit stateChanged();
+}
+
+void FolderBrowser::setDeleting(int files)
+{
+    if (files == m_deleting)
+        return;
+    m_deleting = files;
+    emit stateChanged();
+}
+
+int FolderBrowser::rejects() const
+{
+    return int(std::count_if(m_flags.begin(), m_flags.end(), [](const auto &f) { return f.second == Flag::Reject; }));
+}
+
+QString FolderBrowser::summary() const
+{
+    if (m_deleting > 0)
+        return QStringLiteral("Moving %1 to the Recycle Bin…").arg(m_deleting);
+    const int all = int(m_items.size()), listed = int(shown().size()), rejected = rejects();
+    const int picked = int(m_flags.size()) - rejected;
+    QStringList parts{listed == all ? QStringLiteral("%1 %2%3").arg(all).arg(noun(), all == 1 ? "" : "s")
+                                    : QStringLiteral("%1 of %2").arg(listed).arg(all)};
+    if (picked > 0)
+        parts << QStringLiteral("%1 picked").arg(picked);
+    if (rejected > 0)
+        parts << QStringLiteral("%1 rejected").arg(rejected);
+    return parts.join(QStringLiteral(" · "));
+}
+
+RejectedPlan FolderBrowser::rejectedPlan() const
+{
+    std::vector<QString> paths;
+    paths.reserve(m_items.size());
+    for (const Item &item : m_items)
+        paths.push_back(item.path);
+    return RejectedPlan(paths, m_flags);
+}
+
+std::optional<QString> FolderBrowser::survivor(const QString &path, const std::set<QString> &gone) const
+{
+    const auto at = std::find_if(m_items.begin(), m_items.end(), [&](const Item &i) { return i.path == path; });
+    const size_t from = at == m_items.end() ? 0 : size_t(at - m_items.begin());
+    std::vector<QString> order;
+    for (size_t i = from; i < m_items.size(); ++i)
+        order.push_back(m_items[i].path);
+    for (size_t i = from; i-- > 0;)
+        order.push_back(m_items[i].path);
+    std::erase_if(order, [&](const QString &p) { return gone.count(p) > 0; });
+    std::set<QString> listed;
+    for (const Item &item : shown())
+        listed.insert(item.path);
+    const auto near = std::find_if(order.begin(), order.end(), [&](const QString &p) { return listed.count(p) > 0; });
+    if (near != order.end())
+        return *near;
+    return order.empty() ? std::nullopt : std::optional(order.front());
 }
 
 bool FolderBrowser::savesSidecars() const
@@ -318,12 +504,19 @@ std::vector<FolderBrowser::Item> FolderBrowser::shown() const
     if (m_filter == Filter::All)
         return m_items;
     std::vector<Item> out;
-    for (const Item &item : m_items) {
-        const auto f = flag(item.path);
-        if (m_filter == Filter::Picks ? f == Flag::Pick : f != Flag::Reject)
+    for (const Item &item : m_items)
+        if (lists(item.path))
             out.push_back(item);
-    }
     return out;
+}
+
+bool FolderBrowser::lists(const QString &path) const
+{
+    switch (m_filter) {
+    case Filter::Picks:          return flag(path) == Flag::Pick;
+    case Filter::WithoutRejects: return flag(path) != Flag::Reject;
+    default:                     return true;
+    }
 }
 
 std::vector<QString> FolderBrowser::selectedForBatch() const
@@ -341,14 +534,37 @@ int FolderBrowser::selectedRejects() const
                              [this](const QString &p) { return flag(p) == Flag::Reject; }));
 }
 
+std::optional<int> FolderBrowser::exportTarget(bool inGrid) const
+{
+    if (m_selection.size() > 1 || (inGrid && m_selection.size() == 1 && *m_selection.begin() != m_current))
+        return int(selectedForBatch().size());
+    return std::nullopt;
+}
+
+bool FolderBrowser::exportAsks(bool inGrid) const
+{
+    if (inGrid || m_selection.size() < 2)
+        return false;
+    const std::vector<QString> meant = selectedForBatch();
+    return !meant.empty() && meant != std::vector<QString>{m_current};
+}
+
 std::optional<QString> FolderBrowser::neighbour(const QString &path, int offset) const
 {
     const std::vector<Item> list = shown();
-    const auto it = std::find_if(list.begin(), list.end(), [&](const Item &i) { return i.path == path; });
-    if (it == list.end())
+    const auto j = place(path, offset);
+    if (!j)
         return list.empty() ? std::nullopt : std::optional(list.front().path);
-    const long j = long(it - list.begin()) + offset;
-    return j >= 0 && j < long(list.size()) ? std::optional(list[size_t(j)].path) : std::nullopt;
+    return *j >= 0 && *j < int(list.size()) ? std::optional(list[size_t(*j)].path) : std::nullopt;
+}
+
+std::optional<int> FolderBrowser::place(const QString &path, int offset) const
+{
+    const auto it = std::find_if(m_items.begin(), m_items.end(), [&](const Item &i) { return i.path == path; });
+    if (it == m_items.end())
+        return std::nullopt;
+    const int at = int(std::count_if(m_items.begin(), it, [this](const Item &i) { return lists(i.path); }));
+    return !lists(path) && offset == 1 ? at : at + offset;
 }
 
 void FolderBrowser::show(const QString &folder, std::vector<Item> items,
@@ -429,7 +645,7 @@ void FolderBrowser::addDuplicate(const QString &item, std::optional<Flag> flag, 
     emit stateChanged();
 }
 
-void FolderBrowser::removeDuplicates(const std::set<QString> &items)
+void FolderBrowser::remove(const std::set<QString> &items)
 {
     m_items.erase(std::remove_if(m_items.begin(), m_items.end(), [&](const Item &i) { return items.count(i.path); }),
                   m_items.end());
@@ -438,6 +654,10 @@ void FolderBrowser::removeDuplicates(const std::set<QString> &items)
         m_flags.erase(item);
         m_edited.erase(item);
     }
+    // never nothing selected with a picture on screen
+    if (m_selection.empty()
+        && std::any_of(m_items.begin(), m_items.end(), [&](const Item &i) { return i.path == m_current; }))
+        m_selection = {m_current};
     emit listChanged();
     emit selectionChanged();
     emit stateChanged();

@@ -140,8 +140,8 @@ public:
 
     // Print the picture on screen at full size and write it to `path`, its
     // long edge shrunk to `longEdge` when that is smaller (0: the full size;
-    // ExportSize).
-    void exportTo(const QString &path, ExportFormat format, int longEdge = 0);
+    // ExportSize). `start` is where the dialog opened, tidied up once done.
+    void exportTo(const QString &path, ExportFormat format, int longEdge = 0, const ExportStart &start = {});
 
     // MARK: crop, turn and level
     // While on, the canvas shows the whole frame, turned and levelled, with
@@ -170,6 +170,9 @@ public:
     void resetGeometry();
     // where the image on screen comes from in the frame
     const std::optional<GeometryMap> &displayMap() const { return m_displayMap; }
+    // Whether the frame on screen is the whole one, for drawing the crop on,
+    // not the print as cut.
+    bool isWholeFrame() const { return m_isWholeFrame; }
 
     // MARK: graduated exposure, dodge & burn
     // The mask or gradient whose handles show on the canvas: identifiers are
@@ -256,11 +259,20 @@ public:
     // kept in the library as deleted so no sidecar brings them back. A
     // duplicate on screen gives way to its file.
     void deleteDuplicates(const std::vector<QString> &paths);
+    // Delete Rejected (Rejects.h), once confirmed: the rejected files to the
+    // Recycle Bin with the settings beside them, the rejected duplicates of
+    // files that stay deleted. The picture on screen, if it goes, gives way to
+    // the next. `done` hears what could not be moved, each with why: those
+    // stay, rejected.
+    void deleteRejected(const RejectedPlan &plan, std::function<void(const QStringList &)> done);
     // Every picture selected but the rejects printed at full size into
     // `folder`, one after another, each with its own settings, or, never
     // opened, the look on screen with its autos as opening it would give it,
-    // each written at Export's size (`longEdge`, 0 the full size).
-    void exportSelected(const QString &folder, ExportFormat format, int longEdge = 0);
+    // each written at Export's size (`longEdge`, 0 the full size). With
+    // sub-folders by film (ExportSubfolder::Film), each goes into its own
+    // film's in `folder`. `start` is where the dialog opened, tidied up once
+    // done.
+    void exportSelected(const QString &folder, ExportFormat format, int longEdge = 0, const ExportStart &start = {});
     void cancelBatch();
     bool isBatchExporting() const { return m_browser.batch().has_value(); }
     // The edits on screen into the library, and the library onto the disk.
@@ -308,7 +320,7 @@ private:
     void syncLoupe();
     void requestLoupe();
     void closeLoupe();
-    void finishRender(std::optional<RenderEngine::Output> output, const QString &error, int sourceID);
+    void finishRender(std::optional<RenderEngine::Output> output, const QString &error, int sourceID, bool wholeFrame);
     // MARK: the folder
     void showFolder(const QString &path);
     void list(const QString &folder);
@@ -329,7 +341,10 @@ private:
     void prefetchNext(std::vector<DecodeKey> keys, int generation);
     void decodeNow(const DecodeKey &key, int generation, int settle);
     void updateBusy();
-    void finishBatch(const QStringList &failures, int total, bool cancelled, const QString &folder);
+    void finishBatch(const QStringList &failures, int done, int total, bool cancelled, const QString &folder);
+    void finishDeleting(const RejectedPlan &plan, const ImageLibrary::Trashed &outcome);
+    // No picture on screen, as at launch: the last one's file has gone.
+    void closePicture();
     // Runs `work` on the engine's thread.
     template<typename F>
     void onEngine(F &&work);
@@ -353,6 +368,7 @@ private:
     // the decode asked for last wins, not the one that finished last.
     std::atomic<int> m_generation{0};
     bool m_isDecoding = false;
+    int m_closings = 0;                         // closePicture's: a picture decoded before one never lands
     bool m_isExporting = false;
     bool m_renderInFlight = false;
     bool m_renderAgain = false;
@@ -397,6 +413,7 @@ private:
     bool m_isCropping = false, m_isLevelling = false;
     std::optional<FrameGeometry> m_shapeBeforeCropping;    // what the meters read meanwhile, and Cancel's
     std::optional<GeometryMap> m_displayMap;
+    bool m_isWholeFrame = false;
     // the original (showOriginal): the picture's, whole, at the preview's
     // size, sRGB; and placed on the print's shape
     void requestOriginal();

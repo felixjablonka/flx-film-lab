@@ -5,7 +5,6 @@ import SwiftUI
 /// mode's own, so each one names the darkroom quantity it drives in its tooltip.
 struct MotionInspector: View {
     @ObservedObject var model: ClipModel
-    var onExport: () -> Void
     var onExportLUT: () -> Void
     /// The films left out of the Film menu (Settings, Films).
     @AppStorage(FilmMenu.hiddenKey) private var hiddenFilms = ""
@@ -276,7 +275,7 @@ struct MotionInspector: View {
 
     private var exportSection: some View {
         Section("Export") {
-            // The format is in the toolbar, beside Export, as in Stills.
+            // Export itself is in the toolbar, its format beside it, as in Stills.
             Picker("For", selection: $model.look.export.display) {
                 Text("Apple displays").tag(LookLUT.Output.appleDisplay)
                 Text("Rec.709 broadcast").tag(LookLUT.Output.bt1886)
@@ -287,14 +286,9 @@ struct MotionInspector: View {
                  : "For a BT.1886 reference monitor or TV, which decode with a 2.4 power. On a Mac it will look lighter and flatter than here.")
                 .font(.panel(10)).foregroundStyle(.tertiary)
                 .fixedSize(horizontal: false, vertical: true)
-            HStack {
-                Button("Export…", action: onExport)
-                    .disabled(model.clip == nil || model.isExporting)
-                    .help("Every frame at full size, with the audio copied as it is (⌘E)")
-                Button("Export LUT…", action: onExportLUT)
-                    .help("The print as a 65-point .cube for DaVinci Resolve and other editors, Rec.709 (BT.1886) out, taking the clip's log the way Resolve reads it: N-Log and V-Log as data levels for a full-range file like a Zf's and video levels otherwise, Apple Log on its signal. Effects are not in it.")
-            }
-            .controlSize(.panel(.small))
+            Button("Export LUT…", action: onExportLUT)
+                .help("The print as a 65-point .cube for DaVinci Resolve and other editors, Rec.709 (BT.1886) out, taking the clip's log the way Resolve reads it: N-Log and V-Log as data levels for a full-range file like a Zf's and video levels otherwise, Apple Log on its signal. Effects are not in it.")
+                .controlSize(.panel(.small))
             .padding(.top, 4)
         }
     }

@@ -3,8 +3,10 @@
 #include "AppSettings.h"
 #include "DisplayColour.h"
 #include "Document.h"
+#include "Icons.h"
 #include "ImageLibrary.h"
 #include "SetupBuilder.h"
+#include "SubfolderNameEditor.h"
 #include "UpdateCheck.h"
 #include "Widgets.h"
 
@@ -14,15 +16,19 @@
 #include <QFileDialog>
 #include <QFileInfo>
 #include <QFrame>
-#include <QGridLayout>
 #include <QHBoxLayout>
 #include <QLabel>
+#include <QLineEdit>
 #include <QLocale>
+#include <QPainter>
+#include <QPixmap>
 #include <QPushButton>
 #include <QRadioButton>
 #include <QResizeEvent>
+#include <QScreen>
 #include <QScrollArea>
 #include <QVBoxLayout>
+#include <QWheelEvent>
 
 #include <algorithm>
 #include <set>
@@ -60,6 +66,8 @@ private:
 namespace {
 
 constexpr int kWidth = 480;
+// the day the Export tab writes its examples with
+const QDate kExampleDay(2026, 12, 24), kExampleLastDay(2026, 12, 26);
 // the Films tab, as the Mac's (600 x 600): two columns of names that fit
 constexpr int kFilmsWidth = 600, kFilmsHeight = 640;
 
@@ -85,9 +93,16 @@ QLabel *explanation(const QString &text)
     return label;
 }
 
+// A menu the wheel scrolls the page over, rather than change.
+class Combo : public QComboBox
+{
+protected:
+    void wheelEvent(QWheelEvent *e) override { e->ignore(); }
+};
+
 QComboBox *combo()
 {
-    auto *c = new QComboBox;
+    auto *c = new Combo;
     c->setFont(theme::label());
     c->setSizeAdjustPolicy(QComboBox::AdjustToContents);
     return c;
@@ -201,15 +216,32 @@ SettingsDialog::SettingsDialog(Document &document, QWidget *parent)
     layout->setContentsMargins(20, 14, 20, 20);
     layout->setSpacing(12);
     // the tabs, where the Mac's settings window has them, at the top
-    m_tabs = new Segmented({QStringLiteral("General"), QStringLiteral("Film && Paper"), QStringLiteral("Films")});
-    m_tabs->setFixedWidth(300);
+    m_tabs = new Segmented({QStringLiteral("General"), QStringLiteral("Export"), QStringLiteral("Film && Paper"),
+                            QStringLiteral("Films")});
+    m_tabs->setFixedWidth(400);
     connect(m_tabs, &Segmented::chosen, this, [this](int i) { showPage(Page(i)); });
     layout->addWidget(m_tabs, 0, Qt::AlignHCenter);
     m_general = buildGeneral();
+    m_export = buildExport();
     m_filmAndPaper = buildFilmAndPaper();
     m_films = buildFilms();
-    layout->addWidget(m_general);
-    layout->addWidget(m_filmAndPaper);
+    // the pages scroll where the screen is not as tall as one needs
+    auto *pages = new QWidget;
+    auto *column = new QVBoxLayout(pages);
+    column->setContentsMargins(0, 0, 0, 0);
+    column->setSpacing(0);
+    column->addWidget(m_general);
+    column->addWidget(m_export);
+    column->addWidget(m_filmAndPaper);
+    m_pages = new QScrollArea;
+    m_pages->setFrameShape(QFrame::NoFrame);
+    m_pages->setHorizontalScrollBarPolicy(Qt::ScrollBarAlwaysOff);
+    m_pages->setWidgetResizable(true);
+    m_pages->setWidget(pages);
+    // on the window's own ground
+    pages->setAutoFillBackground(false);
+    m_pages->viewport()->setAutoFillBackground(false);
+    layout->addWidget(m_pages, 1);
     layout->addWidget(m_films, 1);
     showPage(Page::General);
 }
@@ -279,6 +311,40 @@ QWidget *SettingsDialog::buildGeneral()
     layout->addWidget(library);
 
     layout->addSpacing(8);
+    layout->addWidget(heading(QStringLiteral("Updates")));
+    auto *updates = new Group;
+    m_checkUpdates = new Switch;
+    connect(m_checkUpdates, &QAbstractButton::clicked, this, [](bool on) { UpdateCheck::shared().setAutomatic(on); });
+    updates->addRow(QStringLiteral("Check for updates once a week"), m_checkUpdates);
+    auto *checked = new QWidget;
+    auto *row = new QHBoxLayout(checked);
+    row->setContentsMargins(0, 0, 0, 0);
+    m_lastCheck = explanation(QString());
+    m_checkNow = new QPushButton(QStringLiteral("Check Now"));
+    connect(m_checkNow, &QPushButton::clicked, this, [] { UpdateCheck::shared().checkNow(); });
+    row->addWidget(m_lastCheck, 1);
+    row->addWidget(m_checkNow);
+    updates->addUnder(checked);
+    updates->addUnder(explanation(QStringLiteral(
+        "FLX Film Lab asks GitHub whether a newer version has been released, and offers to download it. It sends "
+        "nothing but its version number, and installs nothing itself.")));
+    layout->addWidget(updates);
+    connect(&UpdateCheck::shared(), &UpdateCheck::lastCheckChanged, this, [this] { refresh(); });
+    connect(&UpdateCheck::shared(), &UpdateCheck::stateChanged, this, [this] {
+        m_checkNow->setEnabled(UpdateCheck::shared().state().phase != UpdateCheck::Phase::Checking);
+    });
+    return page;
+}
+
+// Where Export and Export Selected offer to save, in Stills and Motion, and
+// what is written in the files: the Mac's Export tab.
+QWidget *SettingsDialog::buildExport()
+{
+    auto *page = new QWidget;
+    auto *layout = new QVBoxLayout(page);
+    layout->setContentsMargins(0, 0, 0, 0);
+    layout->setSpacing(8);
+
     layout->addWidget(heading(QStringLiteral("Export Folder")));
     auto *exports = new Group;
     exports->addRow(QStringLiteral("Export to"));
@@ -316,6 +382,62 @@ QWidget *SettingsDialog::buildGeneral()
         "unplugged, gives way to the picture's or clip's until it is back.")));
     layout->addWidget(exports);
 
+    // the sub-folder of it (ExportSubfolder): its name put together, and where
+    // that has a picture go
+    layout->addSpacing(8);
+    layout->addWidget(heading(QStringLiteral("Sub-folder")));
+    auto *subfolder = new Group;
+    m_subfolder = new SubfolderNameEditor;
+    connect(m_subfolder, &SubfolderNameEditor::changed, this, &SettingsDialog::chooseExportSubfolder);
+    connect(m_subfolder, &SubfolderNameEditor::linesChanged, this, &SettingsDialog::fit);
+    subfolder->addUnder(m_subfolder);
+    auto *example = new QWidget;
+    auto *exampleRow = new QHBoxLayout(example);
+    exampleRow->setContentsMargins(0, 0, 0, 0);
+    exampleRow->setSpacing(6);
+    auto *folderIcon = new QLabel;
+    QPixmap folderShape(QSize(16, 16) * 4);
+    folderShape.setDevicePixelRatio(4);
+    folderShape.fill(Qt::transparent);
+    {
+        QPainter p(&folderShape);
+        icons::paint(p, QRectF(0, 0, 16, 16), icons::Icon::Folder, theme::secondary());
+    }
+    folderIcon->setPixmap(folderShape);
+    m_subfolderExample = new QLabel;
+    m_subfolderExample->setFont(theme::label());
+    m_subfolderExample->setTextFormat(Qt::RichText);
+    m_subfolderExample->setWordWrap(true);
+    m_subfolderExample->setAlignment(Qt::AlignRight | Qt::AlignTop);
+    exampleRow->addWidget(folderIcon, 0, Qt::AlignTop);
+    exampleRow->addWidget(m_subfolderExample);
+    subfolder->addUnder(rowOf(QStringLiteral("Example"), example));
+    m_subfolderName = new QLineEdit;
+    m_subfolderName->setFont(theme::label());
+    m_subfolderName->setFixedWidth(220);
+    m_subfolderName->setPlaceholderText(QStringLiteral("Exports"));
+    connect(m_subfolderName, &QLineEdit::textEdited, this, [this](const QString &name) { chooseExportSubfolderName(name); });
+    m_subfolderNameRow = rowOf(QStringLiteral("Your own text"), m_subfolderName);
+    subfolder->addUnder(m_subfolderNameRow);
+    m_separator = combo();
+    const QStringList shown{QStringLiteral("Space"), QStringLiteral("Hyphen  -"), QStringLiteral("Underscore  _")};
+    for (int i = 0; i < shown.size(); ++i)
+        m_separator->addItem(shown[i], exportSubfolderSeparators()[i]);
+    connect(m_separator, &QComboBox::activated, this,
+            [this](int i) { chooseExportSubfolderSeparator(m_separator->itemData(i).toString()); });
+    m_separatorRow = rowOf(QStringLiteral("Between the parts"), m_separator);
+    subfolder->addUnder(m_separatorRow);
+    m_dateStyle = combo();
+    for (const QString &style : exportDateStyles())
+        m_dateStyle->addItem(QStringLiteral("%1  (%2)").arg(dayText(kExampleDay, style), style), style);
+    connect(m_dateStyle, &QComboBox::activated, this,
+            [this](int i) { chooseExportDateStyle(m_dateStyle->itemData(i).toString()); });
+    m_dateStyleRow = rowOf(QStringLiteral("Date format"), m_dateStyle);
+    subfolder->addUnder(m_dateStyleRow);
+    m_subfolderNote = explanation(QString());
+    subfolder->addUnder(m_subfolderNote);
+    layout->addWidget(subfolder);
+
     layout->addSpacing(8);
     layout->addWidget(heading(QStringLiteral("Comment in Exported Files")));
     auto *comment = new Group;
@@ -339,30 +461,6 @@ QWidget *SettingsDialog::buildGeneral()
     m_commentExample = explanation(QString());
     comment->addUnder(m_commentExample);
     layout->addWidget(comment);
-
-    layout->addSpacing(8);
-    layout->addWidget(heading(QStringLiteral("Updates")));
-    auto *updates = new Group;
-    m_checkUpdates = new Switch;
-    connect(m_checkUpdates, &QAbstractButton::clicked, this, [](bool on) { UpdateCheck::shared().setAutomatic(on); });
-    updates->addRow(QStringLiteral("Check for updates once a week"), m_checkUpdates);
-    auto *checked = new QWidget;
-    auto *row = new QHBoxLayout(checked);
-    row->setContentsMargins(0, 0, 0, 0);
-    m_lastCheck = explanation(QString());
-    m_checkNow = new QPushButton(QStringLiteral("Check Now"));
-    connect(m_checkNow, &QPushButton::clicked, this, [] { UpdateCheck::shared().checkNow(); });
-    row->addWidget(m_lastCheck, 1);
-    row->addWidget(m_checkNow);
-    updates->addUnder(checked);
-    updates->addUnder(explanation(QStringLiteral(
-        "FLX Film Lab asks GitHub whether a newer version has been released, and offers to download it. It sends "
-        "nothing but its version number, and installs nothing itself.")));
-    layout->addWidget(updates);
-    connect(&UpdateCheck::shared(), &UpdateCheck::lastCheckChanged, this, [this] { refresh(); });
-    connect(&UpdateCheck::shared(), &UpdateCheck::stateChanged, this, [this] {
-        m_checkNow->setEnabled(UpdateCheck::shared().state().phase != UpdateCheck::Phase::Checking);
-    });
     return page;
 }
 
@@ -521,7 +619,9 @@ void SettingsDialog::showPage(Page page)
     m_page = page;
     m_tabs->setCurrent(int(page));
     // the other page leaves the layout, so the window takes this one's size
+    m_pages->setVisible(page != Page::Films);
     m_general->setVisible(page == Page::General);
+    m_export->setVisible(page == Page::Export);
     m_filmAndPaper->setVisible(page == Page::FilmAndPaper);
     m_films->setVisible(page == Page::Films);
     refresh();
@@ -594,6 +694,117 @@ bool SettingsDialog::exportFolderShown() const
 bool SettingsDialog::exportFolderMissingShown() const
 {
     return !m_exportFolderMissing->isHidden();
+}
+
+void SettingsDialog::chooseExportSubfolder(const ExportSubfolder &subfolder)
+{
+    setExportSubfolder(subfolder);
+    refresh();
+}
+
+void SettingsDialog::chooseExportSubfolderSeparator(const QString &separator)
+{
+    setExportSubfolderSeparator(separator);
+    refresh();
+}
+
+bool SettingsDialog::exportSubfolderSeparatorShown() const
+{
+    return !m_separatorRow->isHidden();
+}
+
+void SettingsDialog::chooseExportSubfolderName(const QString &name)
+{
+    setExportSubfolderName(name);
+    if (m_subfolderName->text() != name)
+        m_subfolderName->setText(name);
+    showSubfolderExample();
+    m_subfolderNote->setText(exportSubfolderText());
+    fit();
+}
+
+void SettingsDialog::chooseExportDateStyle(const QString &style)
+{
+    setExportDateStyle(style);
+    refresh();
+}
+
+bool SettingsDialog::exportDateStyleShown() const
+{
+    return !m_dateStyleRow->isHidden();
+}
+
+bool SettingsDialog::exportSubfolderNameShown() const
+{
+    return !m_subfolderNameRow->isHidden();
+}
+
+namespace {
+// The folder a picture's sub-folder is made in and that sub-folder's name, empty
+// where none is made.
+std::pair<QString, QString> subfolderExample()
+{
+    SubfolderNaming naming = SubfolderNaming::current(QStringLiteral("/Christmas"));
+    naming.shot = kExampleDay;
+    naming.last = kExampleLastDay;
+    naming.camera = ExportCamera{QStringLiteral("Nikon"), QStringLiteral("Z f")};
+    naming.film = QStringLiteral("Kodak Portra 400");
+    const bool inOwn = exportDestination() == ExportDestination::OwnFolder;
+    const QString own = QDir(exportOwnFolder()).dirName();
+    return {inOwn && !exportOwnFolder().isEmpty() && !own.isEmpty() ? own : QStringLiteral("Christmas"),
+            naming.subfolder == ExportSubfolder{SubfolderPart::Source} && !inOwn ? QString() : naming.name()};
+}
+} // namespace
+
+QString SettingsDialog::exportSubfolderExample() const
+{
+    const auto [base, name] = subfolderExample();
+    return name.isEmpty() ? base : QDir::toNativeSeparators(base + QLatin1Char('/') + name);
+}
+
+// The folder dim and the sub-folder's name bright, as wide as they are up to
+// what the row has room for.
+void SettingsDialog::showSubfolderExample()
+{
+    const auto [base, name] = subfolderExample();
+    m_subfolderExample->setText(QStringLiteral("<span style='color:%1'>%2</span>%3")
+                                    .arg(theme::secondary().name(), base.toHtmlEscaped(),
+                                         name.isEmpty() ? QString() : (QString(QDir::separator()) + name).toHtmlEscaped()));
+    m_subfolderExample->setFixedWidth(std::min(m_subfolderExample->fontMetrics().horizontalAdvance(exportSubfolderExample()) + 4, 290));
+}
+
+// What there is to know of the parts chosen.
+QString SettingsDialog::exportSubfolderText() const
+{
+    const ExportSubfolder subfolder = exportSubfolder();
+    const bool inOwn = exportDestination() == ExportDestination::OwnFolder;
+    if (subfolder.parts().empty())
+        return QStringLiteral("Exports go straight into the folder.");
+    if (subfolder == ExportSubfolder{SubfolderPart::Source} && !inOwn)
+        return QStringLiteral("Pictures and clips are in a folder of that name already, so none is made. Choose a folder of "
+                              "your own above to sort exports there as your pictures are, or add another part.");
+    if (subfolder == ExportSubfolder{SubfolderPart::Own} && usableFolderName(exportSubfolderName()).isEmpty())
+        return QStringLiteral("Until you type the text, no sub-folder is made.");
+    QStringList says;
+    if (subfolder.parts().size() > 1)
+        says << QStringLiteral("Drag the parts to change their order.");
+    says << QStringLiteral("The sub-folder is made when you export, and used again if it is there.");
+    if (subfolder.namesSpan())
+        says << QStringLiteral("The dates are those of the first and last picture or clip in the folder, whatever you export. "
+                               "If both are the same, the date is written once%1.")
+                    .arg(subfolder.joinsSpan() ? QStringLiteral(", without your own text between") : QString());
+    else if (subfolder.has(SubfolderPart::Shot))
+        says << QStringLiteral("The date is that of the first picture or clip in the folder, whatever you export, so a shoot "
+                               "keeps one date.");
+    else if (subfolder.has(SubfolderPart::Last))
+        says << QStringLiteral("The date is that of the last picture or clip in the folder, whatever you export.");
+    if (subfolder.has(SubfolderPart::Source) && subfolder.namesDay() && !subfolder.namesSpan())
+        says << QStringLiteral("A date the source folder's name begins with is not repeated.");
+    if (!subfolder.kinds().isEmpty())
+        says << QStringLiteral("Export Selected puts each picture or clip in the sub-folder for its own %1.").arg(subfolder.kinds());
+    if (subfolder.namesCamera())
+        says << QStringLiteral("A camera the file does not name, as in some clips, is left out.");
+    return says.join(QLatin1Char(' '));
 }
 
 void SettingsDialog::chooseExportComment(const ExportComment &comment)
@@ -726,6 +937,18 @@ void SettingsDialog::refresh()
     m_exportFolder->setPalette(shade);
     m_exportFolderRow->setVisible(ownFolder);
     m_exportFolderMissing->setVisible(ownFolder && !folder.isEmpty() && !QFileInfo(folder).isDir());
+    const ExportSubfolder subfolder = exportSubfolder();
+    m_subfolder->setSubfolder(subfolder);
+    m_separator->setCurrentIndex(m_separator->findData(exportSubfolderSeparator()));
+    m_separatorRow->setVisible(subfolder.parts().size() > 1);
+    m_dateStyle->setCurrentIndex(m_dateStyle->findData(exportDateStyle()));
+    m_dateStyleRow->setVisible(subfolder.namesDay());
+    // not while it is typed in: that would move the cursor
+    if (m_subfolderName->text() != exportSubfolderName())
+        m_subfolderName->setText(exportSubfolderName());
+    m_subfolderNameRow->setVisible(subfolder.has(SubfolderPart::Own));
+    showSubfolderExample();
+    m_subfolderNote->setText(exportSubfolderText());
     const ExportComment comment = exportComment();
     m_commentEditedWith->setChecked(comment.editedWith);
     m_commentFilm->setChecked(comment.film);
@@ -770,12 +993,30 @@ void SettingsDialog::refresh()
     m_filmsShown->setText(filmsShownText());
     m_showAll->setEnabled(!hidden.empty());
 
-    // General and Film & Paper as tall as their words need at their width;
-    // Films the Mac's size, its list scrolling
-    if (m_page == Page::Films)
+    fit();
+}
+
+// Films the Mac's size, its list scrolling; the others as tall as their words
+// need at their width, or the screen is.
+void SettingsDialog::fit()
+{
+    if (m_page == Page::Films) {
         setFixedSize(kFilmsWidth, kFilmsHeight);
-    else
-        setFixedSize(kWidth, layout()->totalHeightForWidth(kWidth));
+    } else {
+        // measured afresh: a layout within others, and what it keeps of its
+        // widgets' sizes, hear of a row that came or went only once events are
+        // handled
+        for (QWidget *w : findChildren<QWidget *>())
+            w->updateGeometry();
+        for (QLayout *l : findChildren<QLayout *>())
+            l->invalidate();
+        const QMargins around = layout()->contentsMargins();
+        const int needed = around.top() + m_tabs->sizeHint().height() + layout()->spacing() + around.bottom()
+                           + m_pages->widget()->layout()->totalHeightForWidth(kWidth - around.left() - around.right());
+        // the title bar takes the rest
+        const int most = std::max(400, screen()->availableGeometry().height() - 40);
+        setFixedSize(kWidth, std::min(needed, most));
+    }
 }
 
 void SettingsDialog::showEvent(QShowEvent *e)

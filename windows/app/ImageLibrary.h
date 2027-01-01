@@ -2,6 +2,7 @@
 
 #include "Motion.h"
 #include "Presets.h"
+#include "RecycleBin.h"
 
 #include <QDateTime>
 #include <QObject>
@@ -89,6 +90,29 @@ public:
     void save(bool wait = false);
     // Wait for every sidecar and library file sent off to be written.
     void finishWriting();
+
+    // What moving files to the Recycle Bin came to: those no longer in their
+    // folder, and those still there, each with the reason.
+    struct Trashed {
+        std::vector<QString> gone;
+        std::vector<std::pair<QString, QString>> failed;
+    };
+    // Move `files` to the Recycle Bin, each with the sidecars beside it, its
+    // duplicates' too, on the writer's thread, after every sidecar still
+    // being written; `done` hears of it on this one. The records stay, their
+    // flags taken off, so a file restored comes back with its settings and is
+    // not a reject again, and neither is a new file that takes its name.
+    void trash(const std::vector<QString> &files, std::function<void(const Trashed &)> done);
+    // Whether `trash` is moving this file just now. Windows moves none that
+    // is open, so what reads one in the background, the exposure meter and
+    // the sidebar's frames, stops and lets go of it. Any thread.
+    static bool isLeaving(const QString &file);
+    // Moves one file to the bin and never deletes it, or says why it cannot:
+    // the tests put their own there.
+    std::function<std::optional<QString>(const QString &)> discard = [](const QString &path) {
+        return moveToRecycleBin(path);
+    };
+
     // How long changes wait before they are written, so a slider dragged
     // writes once it has settled.
     int saveDelayMs = 1000;
@@ -112,6 +136,7 @@ private:
     std::optional<Folder> relocated(const QString &key, const std::vector<std::pair<QString, qint64>> &files);
     void scheduleSave();
     void writeSidecar(const Record &record, const QString &item);
+    void clearFlags(const std::vector<QString> &files);
     // `work` on the writer's thread, in order
     void write(std::function<void()> work, bool wait = false);
 

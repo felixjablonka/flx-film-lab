@@ -32,6 +32,7 @@
 #include <atomic>
 #include <cmath>
 #include <functional>
+#include <stdexcept>
 
 namespace {
 
@@ -162,6 +163,12 @@ public:
             m_motion = std::make_unique<MotionEngine>(m_data.packs);
         const QString path = duplicates::file(item);
         const int id = ++m_clipID;
+        // its file is let go of with the frame made: Windows moves no file that
+        // is open, and Delete Rejected would find this one held
+        struct Closing {
+            MotionEngine &engine;
+            ~Closing() { engine.close(); }
+        } closing{*m_motion};
         const ClipInfo info = m_motion->open(path, id);
         MotionEngine::Request r;
         r.clip = id;
@@ -173,7 +180,13 @@ public:
             r.recipe = grade->recipe;
             if (r.recipe.autoExposure) {
                 if (const ProfilePack *film = tryPack(packs(), r.recipe.filmStock)) {
-                    if (const auto highlight = clipHighlight(path.toStdString(), r.input, r.format)) {
+                    // none for a clip on its way to the bin, rather than one not metered
+                    const auto stop = [&path] {
+                        if (ImageLibrary::isLeaving(path))
+                            throw std::runtime_error("The clip is being moved to the Recycle Bin.");
+                        return false;
+                    };
+                    if (const auto highlight = clipHighlight(path.toStdString(), r.input, r.format, 9, stop)) {
                         if (!m_builder)
                             m_builder = std::make_unique<SetupBuilder>(packs());
                         r.recipe.exposureEV = clipExposure(*highlight, m_builder->highlightHeadroomStops(*film));
@@ -256,9 +269,10 @@ QImage ThumbnailStore::shown(const QString &path) const
     return converted.second;
 }
 
+// A border is not in it: the small pictures are shown without.
 QString ThumbnailStore::printKey(const QString &path, const Look &edits, int side)
 {
-    return keyFor(path, QJsonObject{{"recipe", recipeToJson(edits.recipe)},
+    return keyFor(path, QJsonObject{{"recipe", recipeToJson(edits.recipe.withoutBorder())},
                                     {"whiteBalance", whiteBalanceName(edits.whiteBalance)},
                                     {"customTemperature", edits.customTemperature},
                                     {"customTint", edits.customTint}}, side);

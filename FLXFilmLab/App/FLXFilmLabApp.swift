@@ -59,11 +59,15 @@ struct FLXFilmLabApp: App {
         .windowToolbarStyle(.unified(showsTitle: true))
         .commands {
             CommandGroup(replacing: .newItem) {
-                // Both act on the half on screen.
+                // These act on the half on screen.
                 Button("Open Folder…") {
                     if mode.wrappedValue == .motion { MotionPanels.openFolder(motion) } else { FolderPanels.openFolder(stills) }
                 }
                 .keyboardShortcut("o", modifiers: [.command, .shift])
+                Button(mode.wrappedValue == .motion ? "Export This Clip…" : "Export This Picture…") {
+                    if mode.wrappedValue == .motion { MotionPanels.exportThis(motion) } else { FolderPanels.exportThis(stills) }
+                }
+                .keyboardShortcut("e", modifiers: .command)
                 Button("Export Selected…") {
                     if mode.wrappedValue == .motion {
                         MotionPanels.exportSelected(motion)
@@ -217,6 +221,7 @@ struct RootView: View {
             MotionContentView(model: motion).modifier(Half(shown: mode == .motion))
         }
         .toolbar { WindowToolbar(stills: stills, motion: motion, mode: $mode) }
+        .background(ExportStaysInToolbar())
         .background(UpdateWindowOpener(updates: .shared))
         .onChange(of: mode) {
             // A clip keeps playing behind the stills half otherwise.
@@ -383,7 +388,7 @@ private struct CopyButton: View {
         .keyboardShortcut("c", modifiers: [.command, .shift])
         .disabled(isStills ? !stills.hasImage || stills.isBusy : motion.clip == nil)
         .help(isStills
-              ? "Copy this image's settings to paste onto another (⇧⌘C): film, paper, filter, every slider and auto, and white balance."
+              ? "Copy this image's settings to paste onto another (⇧⌘C): film, paper, filter, every slider and auto, the border and white balance."
               : "Copy this clip's look to paste onto another (⇧⌘C): film, paper, every control and the effects.")
     }
 }
@@ -469,6 +474,36 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         pending = []
         // a week after the last check, a while after launch (Settings can turn it off)
         UpdateCheck.shared.scheduleLaunchCheck()
+    }
+
+    /// Quitting while an export runs asks first. Stopped, the picture being
+    /// written is finished, and a clip's unfinished file taken away, before
+    /// the app goes.
+    @MainActor
+    func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {
+        guard let stills, let motion else { return .terminateNow }
+        let exports = ExportsUnderWay(stills: stills, motion: motion)
+        if let question = exports.question {
+            let alert = NSAlert()
+            alert.messageText = question.title
+            alert.informativeText = question.text
+            alert.addButton(withTitle: "Keep Exporting")
+            alert.addButton(withTitle: "Stop and Quit")
+            if alert.runModal() == .alertFirstButtonReturn {
+                // closing the window quits, and it has closed by now: it comes back
+                if !sender.windows.contains(where: { $0.isVisible && $0.canBecomeMain }) {
+                    sender.windows.first { $0.identifier?.rawValue.hasPrefix("main") == true }?.makeKeyAndOrderFront(nil)
+                }
+                return .terminateCancel
+            }
+            exports.stop()
+        }
+        guard exports.any else { return .terminateNow }
+        Task {
+            while exports.any { try? await Task.sleep(for: .milliseconds(100)) }
+            sender.reply(toApplicationShouldTerminate: true)
+        }
+        return .terminateLater
     }
 
     @MainActor

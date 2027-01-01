@@ -58,6 +58,14 @@ ClipInfo MotionEngine::open(const QString &path, int id)
     return info;
 }
 
+void MotionEngine::close()
+{
+    m_reader.reset();
+    m_clip = 0;
+    m_frame.reset();
+    m_shown.reset();
+}
+
 std::optional<MotionEngine::Output> MotionEngine::render(const Request &request)
 {
     ensureDevice();

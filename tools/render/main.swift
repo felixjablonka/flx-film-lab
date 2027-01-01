@@ -177,7 +177,8 @@ do {
                                      height: Int(renderer.outputSize.height),
                                      to: outputURL, format: format, colorSpace: resolved.outputColorSpace,
                                      metadata: RawLoader.metadata(of: inputURL),
-                                     provenance: Exporter.Provenance(recipe: resolved), longEdge: longEdge)
+                                     provenance: Exporter.Provenance(recipe: resolved), longEdge: longEdge,
+                                     border: resolved.shownBorder)
     print("wrote    \(outputURL.path)  (\(written.width) x \(written.height))")
 } catch {
     fail("error: \(error)")

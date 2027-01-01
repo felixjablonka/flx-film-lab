@@ -248,8 +248,15 @@ void Document::setRecipe(const Recipe &recipe)
     edited();
     scheduleRecord();
     const std::string oldFilm = m_edits.recipe.filmStock;
+    // A border is drawn round the print on screen: nothing to print again. The
+    // sidebar's picture is made as after any other edit, the first time one
+    // has settings of its own.
+    const bool onlyBorder = m_edits.recipe.border != recipe.border
+        && m_edits.recipe.withoutBorder() == recipe.withoutBorder();
     m_edits.recipe = recipe;
-    if (!m_applyingEdits) {
+    if (onlyBorder && !m_applyingEdits) {
+        m_printTimer.start();
+    } else if (!m_applyingEdits) {
         // the film's reference light sets the decode's white balance, so
         // changing stock in that mode decodes again
         if (m_edits.whiteBalance == WhiteBalance::FilmReference && oldFilm != recipe.filmStock)
@@ -451,7 +458,7 @@ void Document::finishDecode(std::shared_ptr<const DecodedPicture> picture, const
     // kept, to step back to without decoding again
     std::erase_if(m_decoded, [&](const auto &d) { return d.first == key; });
     m_decoded.emplace_back(key, picture);
-    onEngine([this, picture, key] {
+    onEngine([this, picture, key, closings = m_closings] {
         RenderEngine::Source source;
         QString error;
         try {
@@ -460,7 +467,9 @@ void Document::finishDecode(std::shared_ptr<const DecodedPicture> picture, const
         } catch (const std::exception &e) {
             error = QString::fromUtf8(e.what());
         }
-        QMetaObject::invokeMethod(this, [this, source, error, key] {
+        QMetaObject::invokeMethod(this, [this, source, error, key, closings] {
+            if (closings != m_closings)
+                return;
             if (!error.isEmpty()) {
                 m_requested.reset();
                 m_isDecoding = false;
@@ -598,8 +607,8 @@ void Document::pasteSettings()
 }
 
 // Copied or saved settings onto the image on screen: film, paper, print or
-// light table, camera filter, every slider and auto, and white balance.
-// Masks, gradients and the crop belong to the frame they were made for.
+// light table, camera filter, every slider and auto, the border and white
+// balance. Masks, gradients and the crop belong to the frame they were made for.
 void Document::put(const Look &look)
 {
     edited();
@@ -756,7 +765,7 @@ void Document::scheduleRender()
     updatePrintGate();
     if (!m_renderSlowTimer.isActive())
         m_renderSlowTimer.start();
-    const Recipe recipe = m_edits.recipe;
+    const Recipe recipe = m_edits.recipe.withoutBorder();
     const int sourceID = m_loaded->sourceID;
     const bool wholeFrame = m_isCropping;
     const std::optional<FrameGeometry> metering = m_shapeBeforeCropping;
@@ -768,13 +777,14 @@ void Document::scheduleRender()
         } catch (const std::exception &e) {
             error = QString::fromUtf8(e.what());
         }
-        QMetaObject::invokeMethod(this, [this, output = std::move(output), error, sourceID]() mutable {
-            finishRender(std::move(output), error, sourceID);
+        QMetaObject::invokeMethod(this, [this, output = std::move(output), error, sourceID, wholeFrame]() mutable {
+            finishRender(std::move(output), error, sourceID, wholeFrame);
         }, Qt::QueuedConnection);
     });
 }
 
-void Document::finishRender(std::optional<RenderEngine::Output> output, const QString &error, int sourceID)
+void Document::finishRender(std::optional<RenderEngine::Output> output, const QString &error, int sourceID,
+                            bool wholeFrame)
 {
     m_renderInFlight = false;
     updatePrintGate();
@@ -801,6 +811,7 @@ void Document::finishRender(std::optional<RenderEngine::Output> output, const QS
         m_metered = output->metered;
         m_lastMilliseconds = output->milliseconds;
         m_displayMap = output->map;
+        m_isWholeFrame = wholeFrame;
         m_lastBreakdown = output->breakdown;
         if (m_showOriginal) {
             // never another picture's original over this one's print
@@ -947,9 +958,10 @@ void Document::placeOriginal()
 
 // MARK: - Export
 
-void Document::exportTo(const QString &path, ExportFormat format, int longEdge)
+void Document::exportTo(const QString &path, ExportFormat format, int longEdge, const ExportStart &start)
 {
     if (!canExport()) {
+        start.tidy();
         m_error = QStringLiteral("Wait for the image to finish loading, then export.");
         emit changed();
         return;
@@ -960,7 +972,7 @@ void Document::exportTo(const QString &path, ExportFormat format, int longEdge)
     const Recipe recipe = m_edits.recipe;
     const DecodeKey key = m_loaded->key;
     const ExportComment comment = exportComment();
-    onEngine([this, recipe, key, path, format, longEdge, comment] {
+    onEngine([this, recipe, key, path, format, longEdge, comment, start] {
         QString error;
         QSize written;
         try {
@@ -968,6 +980,9 @@ void Document::exportTo(const QString &path, ExportFormat format, int longEdge)
         } catch (const std::exception &e) {
             error = QString::fromUtf8(e.what());
         }
+        // the sub-folder made for the dialog, where the picture went elsewhere
+        // or could not be written
+        start.tidy();
         QMetaObject::invokeMethod(this, [this, error, path, written] {
             m_isExporting = false;
             if (error.isEmpty()) {
@@ -1410,7 +1425,7 @@ void Document::requestLoupe()
         return;
     }
     m_loupeInFlight = true;
-    const Recipe recipe = m_edits.recipe;
+    const Recipe recipe = m_edits.recipe.withoutBorder();
     const QPointF centre = m_loupeCentre;
     const QSize size = m_loupeSize;
     const int generation = m_loupeGeneration;
@@ -1717,36 +1732,27 @@ void Document::pasteSettingsToSelected()
     emit changed();
 }
 
-void Document::exportSelected(const QString &folder, ExportFormat format, int longEdge)
+void Document::exportSelected(const QString &folder, ExportFormat format, int longEdge, const ExportStart &start)
 {
     if (m_browser.batch())
-        return;
+        return start.tidy();
     recordCurrent();
     const std::vector<QString> paths = m_browser.selectedForBatch();
     if (paths.empty())
-        return;
+        return start.tidy();
     // Each is metered on its own decode at the preview's size, so it prints
     // as it would on screen. The names are the picture's and the film's, as
     // Export's; a name already taken gets a number.
     struct Job {
-        QString path, target;
+        QString path, film;
         Look edits;
         DecodeKey proxy;
     };
     std::vector<Job> jobs;
-    std::set<QString> taken;
-    const QString extension = formatExtension(format);
     for (const QString &path : paths) {
         const Look e = edits(path);
         const ProfilePack *film = tryPack(*m_packs, e.recipe.filmStock);
-        QString filmName = film ? QString::fromStdString(film->name) : QStringLiteral("film");
-        filmName.remove(QLatin1Char(' '));
-        const QString stem = duplicates::exportStem(path) + QLatin1Char('_') + filmName;
-        QString name = stem + QLatin1Char('.') + extension;
-        for (int n = 2; taken.count(name.toLower()) || QFileInfo::exists(QDir(folder).filePath(name)); ++n)
-            name = QStringLiteral("%1-%2.%3").arg(stem).arg(n).arg(extension);
-        taken.insert(name.toLower());
-        jobs.push_back({path, QDir(folder).filePath(name), e, decodeKey(path)});
+        jobs.push_back({path, film ? QString::fromStdString(film->name) : QString(), e, decodeKey(path)});
     }
     auto cancel = std::make_shared<std::atomic<bool>>(false);
     m_batchCancel = cancel;
@@ -1754,40 +1760,42 @@ void Document::exportSelected(const QString &folder, ExportFormat format, int lo
     QPointer<Document> self(this);
     const AppData data = m_data;
     const ExportComment comment = exportComment();
-    QThread *worker = QThread::create([self, jobs, cancel, format, longEdge, folder, data, comment] {
+    QThread *worker = QThread::create([self, jobs, cancel, format, longEdge, folder, data, comment, start] {
         // an engine of its own, so the picture on screen prints as before
         RenderEngine engine(data);
         QStringList failures;
+        std::set<QString> taken;
         int done = 0;
         for (const Job &job : jobs) {
             if (*cancel)
                 break;
             QMetaObject::invokeMethod(qApp, [self, done, name = duplicates::name(job.path)] {
-                if (self && self->m_browser.batch()) {
-                    FolderBrowser::Batch b = *self->m_browser.batch();
-                    b.done = done;
-                    b.current = name;
-                    self->m_browser.setBatch(b);
-                }
+                if (self)
+                    self->m_browser.advanceBatch(done, name);
             });
+            const QString file = duplicates::file(job.path);
+            // its film's or camera's sub-folder, or the folder itself
+            const QString into = start.folderIn(folder, job.film, start.needsCamera() ? FolderBrowser::pictureCamera(file) : ExportCamera());
+            const QString filmName = job.film.isEmpty() ? QStringLiteral("film") : QString(job.film).remove(QLatin1Char(' '));
+            const QString target = ExportStart::unused(duplicates::exportStem(job.path) + QLatin1Char('_') + filmName,
+                                                       QStringLiteral("-"), formatExtension(format), into, taken);
+            ExportStart own;
             try {
-                engine.setPicture(engine.decode(job.proxy), duplicates::file(job.path));
-                engine.exportTo(job.edits.recipe, job.proxy, job.target, format, longEdge, comment);
+                if (into != folder)
+                    own = ExportStart::making(into);
+                engine.setPicture(engine.decode(job.proxy), file);
+                engine.exportTo(job.edits.recipe, job.proxy, target, format, longEdge, comment);
             } catch (const std::exception &e) {
                 failures << QStringLiteral("%1: %2").arg(duplicates::name(job.path), QString::fromUtf8(e.what()));
             }
+            own.tidy();
             ++done;
         }
-        const bool cancelled = *cancel;
-        QMetaObject::invokeMethod(qApp, [self, failures, done, total = int(jobs.size()), cancelled, folder] {
-            if (!self)
-                return;
-            if (self->m_browser.batch()) {
-                FolderBrowser::Batch b = *self->m_browser.batch();
-                b.done = done;
-                self->m_browser.setBatch(b);
-            }
-            self->finishBatch(failures, total, cancelled, folder);
+        start.tidy();
+        // stopped during the last one, it had them all
+        QMetaObject::invokeMethod(qApp, [self, failures, done, total = int(jobs.size()), folder] {
+            if (self)
+                self->finishBatch(failures, done, total, done < total, folder);
         });
     });
     connect(worker, &QThread::finished, worker, &QObject::deleteLater);
@@ -1802,9 +1810,9 @@ void Document::cancelBatch()
         *m_batchCancel = true;
 }
 
-void Document::finishBatch(const QStringList &failures, int total, bool cancelled, const QString &folder)
+void Document::finishBatch(const QStringList &failures, int done, int total, bool cancelled, const QString &folder)
 {
-    const int done = m_browser.batch() ? m_browser.batch()->done : 0;
+    m_browser.setResult(ExportResult::batch(done, total, QStringLiteral("print"), cancelled, folder, failures));
     m_browser.setBatch(std::nullopt);
     m_batchCancel.reset();
     if (cancelled) {
@@ -1893,6 +1901,110 @@ void Document::deleteDuplicates(const std::vector<QString> &paths)
         m_openedWith.erase(item);
         std::erase(m_visited, item);
     }
-    m_browser.removeDuplicates(doomed);
+    m_browser.remove(doomed);
+    emit changed();
+}
+
+// MARK: - Delete Rejected
+
+void Document::deleteRejected(const RejectedPlan &plan, std::function<void(const QStringList &)> done)
+{
+    if (plan.isEmpty() || m_browser.batch() || m_isExporting || m_browser.deleting() > 0)
+        return;
+    // what is on screen is kept first, so it is there if it is restored
+    recordCurrent();
+    m_browser.setDeleting(int(plan.files.size()));
+    m_library.trash(plan.files, [self = QPointer<Document>(this), plan, done = std::move(done)](
+                                    const ImageLibrary::Trashed &outcome) {
+        if (!self)
+            return;
+        self->finishDeleting(plan, outcome);
+        QStringList failed;
+        for (const auto &[file, why] : outcome.failed)
+            failed << QStringLiteral("%1: %2").arg(duplicates::name(file), why);
+        if (done)
+            done(failed);
+    });
+}
+
+void Document::finishDeleting(const RejectedPlan &plan, const ImageLibrary::Trashed &outcome)
+{
+    m_browser.setDeleting(0);
+    const std::set<QString> files(outcome.gone.begin(), outcome.gone.end());
+    const auto went = [&](const QString &item) { return files.count(duplicates::file(item)) > 0; };
+    // in the list as it is by now: another folder may have been opened
+    std::set<QString> gone;
+    for (const FolderBrowser::Item &item : m_browser.items())
+        if (went(item.path))
+            gone.insert(item.path);
+    const QString leaving = m_pending.isEmpty() ? m_file : m_pending;
+    if (!leaving.isEmpty() && went(leaving)) {
+        std::set<QString> leavingToo = gone;
+        leavingToo.insert(plan.duplicates.begin(), plan.duplicates.end());
+        if (const auto next = m_browser.survivor(leaving, leavingToo)) {
+            m_browser.setSelection({*next});
+            open(*next);
+        } else {
+            closePicture();
+        }
+    }
+    std::erase_if(m_editsByImage, [&](const auto &e) { return went(e.first); });
+    std::erase_if(m_historyByImage, [&](const auto &e) { return went(e.first); });
+    std::erase_if(m_openedWith, [&](const auto &e) { return went(e.first); });
+    std::erase_if(m_visited, went);
+    m_browser.remove(gone);
+    deleteDuplicates(plan.duplicates);
+    if (m_pending.isEmpty() && !m_file.isEmpty())
+        prefetchNeighbours();
+    emit changed();
+}
+
+void Document::closePicture()
+{
+    // whatever is being decoded, for the screen or ahead, lands nowhere
+    ++m_closings;
+    ++m_generation;
+    m_requested.reset();
+    m_isDecoding = false;
+    m_awaitingAhead = 0;
+    ++m_prefetchGeneration;
+    m_decoded.clear();
+    m_recordTimer.stop();
+    m_printTimer.stop();
+    m_loupeOn = false;
+    closeLoupe();
+    m_showOriginal = false;
+    ++m_originalGeneration;
+    m_originalDecoding.clear();
+    m_originalFrame.reset();
+    m_originalMap.reset();
+    m_original = {};
+    m_originalShown = {};
+    m_history->swap({});
+    m_historyBeforeCropping.reset();
+    m_isCropping = m_isLevelling = false;
+    m_shapeBeforeCropping.reset();
+    m_selected.clear();
+    // the look stays on the controls
+    m_loaded.reset();
+    m_file.clear();
+    m_pending.clear();
+    m_browser.setCurrent({});
+    m_renderAgain = false;
+    m_firstFrameDue = false;
+    m_sinceFrame.invalidate();
+    m_display = {};
+    m_shown = {};
+    m_histogram = {};
+    m_displayMap.reset();
+    m_resolved.reset();
+    m_metered = {};
+    m_lastMilliseconds = 0;
+    m_lastBreakdown.clear();
+    m_status = statusLine();
+    updatePrintGate();
+    updateBusy();
+    emit imageChanged();
+    emit loupeChanged();
     emit changed();
 }

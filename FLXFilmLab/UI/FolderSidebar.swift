@@ -3,9 +3,10 @@ import AppKit
 
 /// The folder's pictures down the left of the window, a small print and its
 /// name beside it: click one to show it, ⌘- or ⇧-click to select several for
-/// Paste Settings to Selected and Export Selected, ↑ and ↓ to step (with ⇧ to
+/// Paste Settings to Selected and the toolbar's Export, ↑ and ↓ to step (with ⇧ to
 /// extend the selection), ⌘A for all. P picks, X rejects and U unflags what is
-/// selected; a reject is dimmed and left out of batch actions, never deleted.
+/// selected; a reject is dimmed and left out of batch actions, its file as it
+/// is until Delete Rejected, in the head, moves it to the Trash.
 ///
 /// Its own column rather than a List, so a selection is a thin accent line
 /// round the print, not the system's heavy highlight.
@@ -30,11 +31,12 @@ struct FolderSidebar: View, Equatable {
     let flagOne: (URL, ImageLibrary.Flag?) -> Void
     let pasteToSelected: () -> Void
     let exportSelected: () -> Void
-    let cancelBatch: () -> Void
     /// Duplicates of these, each right after its file (Duplicates.swift).
     let duplicate: ([URL]) -> Void
     /// These duplicates deleted, once confirmed; never a file.
     let deleteDuplicates: ([URL]) -> Void
+    /// The folder's rejects to the Trash, once confirmed (RejectPanels).
+    let deleteRejected: () -> Void
     /// The folder as a grid filling the window (FolderGrid).
     let showGrid: () -> Void
 
@@ -44,10 +46,11 @@ struct FolderSidebar: View, Equatable {
     var body: some View {
         VStack(spacing: 0) {
             if let folder = browser.folder {
-                FolderHeader(folder: folder, noun: noun, summary: summary, filter: browser.filter,
+                FolderHeader(folder: folder, noun: noun, summary: browser.summary,
+                             rejects: browser.deleting > 0 ? 0 : browser.rejects, filter: browser.filter,
                              setFilter: { [browser] in browser.filter = $0 },
                              order: browser.order, setOrder: { [browser] in browser.setOrder($0) },
-                             openFolder: openFolder, showGrid: showGrid)
+                             openFolder: openFolder, deleteRejected: deleteRejected, showGrid: showGrid)
                     .equatable()
                 Divider()
                 list
@@ -62,16 +65,6 @@ struct FolderSidebar: View, Equatable {
             }
         }
         .frame(width: Self.width)
-    }
-
-    private var summary: String {
-        let shown = browser.shown.count, all = browser.items.count
-        let picks = browser.flags.values.filter { $0 == .pick }.count
-        let rejects = browser.flags.values.filter { $0 == .reject }.count
-        var parts = [shown == all ? "\(all) \(noun)\(all == 1 ? "" : "s")" : "\(shown) of \(all)"]
-        if picks > 0 { parts.append("\(picks) picked") }
-        if rejects > 0 { parts.append("\(rejects) rejected") }
-        return parts.joined(separator: " · ")
     }
 
     private var list: some View {
@@ -220,41 +213,28 @@ struct FolderSidebar: View, Equatable {
         return browser.items.map(\.url).filter { browser.selection.contains($0) }
     }
 
+    /// With several selected: how many, and Paste to them. Export for them is
+    /// the toolbar's (`ExportButton`), and how far it is.
     @ViewBuilder
     private var footer: some View {
-        if let batch = browser.batch {
+        if browser.selection.count > 1 {
+            let rejects = browser.selectedRejects
             Divider()
-            VStack(alignment: .leading, spacing: 4) {
-                ProgressView(value: Double(batch.done), total: Double(max(batch.total, 1)))
-                HStack(spacing: 6) {
-                    Text("Exporting \(batch.done + 1) of \(batch.total): \(batch.current)")
-                        .font(.panel(10)).foregroundStyle(.secondary).lineLimit(1).truncationMode(.middle)
-                    Spacer(minLength: 0)
-                    Button("Stop", action: cancelBatch).controlSize(.panel(.small))
-                        .help("Stop after the \(noun) being written now.")
+            HStack(spacing: 6) {
+                VStack(alignment: .leading, spacing: 1) {
+                    Text("\(browser.selection.count) selected").font(.panel(11)).foregroundStyle(.secondary)
+                    if rejects > 0 {
+                        Text("\(rejects) rejected, left out").font(.panel(10)).foregroundStyle(.tertiary)
+                    }
                 }
-            }
-            .padding(10)
-        } else if browser.selection.count > 1 {
-            let count = browser.selectedForBatch.count, rejects = browser.selectedRejects
-            Divider()
-            VStack(alignment: .leading, spacing: 6) {
-                HStack(spacing: 6) {
-                    Button(browser.pasteName, action: pasteToSelected)
-                        .disabled(!browser.hasCopiedSettings || count == 0)
-                        .help(browser.kind == .pictures
-                              ? "Put the copied settings on each picture selected, as Paste Settings puts them on the one on screen: each keeps its own masks, gradients and crop."
-                              : "Put the copied look on each clip selected, as Paste Look puts it on the one on screen: each keeps how its own footage is read.")
-                    Button("Export \(count)…", action: exportSelected)
-                        .disabled(count == 0)
-                        .help(browser.kind == .pictures
-                              ? "Print each picture selected at full size into a folder, one after another, each with its own settings; a picture never opened gets the look on screen, metered for itself."
-                              : "Write each clip selected into a folder, one after another, each with its own look; a clip never opened gets the look on screen, metered for itself. In the format chosen in the toolbar.")
-                }
-                .controlSize(.panel(.small))
-                if rejects > 0 {
-                    Text("\(rejects) rejected, left out").font(.panel(10)).foregroundStyle(.secondary)
-                }
+                .lineLimit(1).monospacedDigit()
+                Spacer(minLength: 4)
+                Button(browser.pasteName, action: pasteToSelected)
+                    .controlSize(.panel(.small))
+                    .disabled(!browser.hasCopiedSettings || browser.selectedForBatch.isEmpty)
+                    .help(browser.kind == .pictures
+                          ? "Put the copied settings on each picture selected, as Paste Settings puts them on the one on screen: each keeps its own masks, gradients and crop."
+                          : "Put the copied look on each clip selected, as Paste Look puts it on the one on screen: each keeps how its own footage is read.")
             }
             .padding(10)
         }
@@ -271,17 +251,20 @@ struct FolderHeader: View, Equatable {
     let folder: URL
     let noun: String
     let summary: String
+    /// How many Delete Rejected would act on: with none, no button.
+    let rejects: Int
     let filter: FolderBrowser.Filter
     let setFilter: (FolderBrowser.Filter) -> Void
     let order: FolderBrowser.Order
     let setOrder: (FolderBrowser.Order) -> Void
     let openFolder: () -> Void
+    let deleteRejected: () -> Void
     let showGrid: () -> Void
 
     nonisolated static func == (a: FolderHeader, b: FolderHeader) -> Bool {
         MainActor.assumeIsolated {
             a.folder == b.folder && a.noun == b.noun && a.summary == b.summary && a.filter == b.filter
-                && a.order == b.order
+                && a.order == b.order && a.rejects == b.rejects
         }
     }
 
@@ -305,15 +288,32 @@ struct FolderHeader: View, Equatable {
                         ForEach(FolderBrowser.Order.allCases) { Text($0.title).tag($0) }
                     }
                     .pickerStyle(.inline)
+                    Divider()
+                    Button("Delete Rejected…", action: deleteRejected).disabled(rejects == 0)
                 } label: {
                     Image(systemName: "ellipsis.circle").font(.panel(13))
                 }
                 .menuStyle(.borderlessButton).menuIndicator(.hidden).fixedSize()
-                .help("Open another folder, show this one in Finder, or sort its \(noun)s by file name or by the date they were shot.")
+                .help("Open another folder, show this one in Finder, sort its \(noun)s by file name or by the date they were shot, or delete the rejected ones.")
             }
             // Its own view too: a flag changes the count, not the filter.
             FilterPicker(filter: filter, noun: noun, setFilter: setFilter).equatable()
-            Text(summary).font(.panel(10)).foregroundStyle(.secondary)
+            HStack(spacing: pt(4)) {
+                Text(summary).font(.panel(10)).foregroundStyle(.secondary).lineLimit(1)
+                Spacer(minLength: 0)
+                // Always laid out, seen only with rejects: the list under the
+                // head stays where it is at the first X.
+                Button(action: deleteRejected) {
+                    Image(systemName: "trash").font(.panel(10)).foregroundStyle(.secondary)
+                        .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .opacity(rejects > 0 ? 1 : 0)
+                .disabled(rejects == 0)
+                .accessibilityHidden(rejects == 0)
+                .accessibilityLabel("Delete Rejected")
+                .help("Delete Rejected: move the \(rejects == 1 ? "rejected \(noun)" : "\(rejects) rejected \(noun)s") to the Trash. It asks first.")
+            }
         }
         .padding(.horizontal, pt(10)).padding(.vertical, pt(8))
     }
@@ -404,7 +404,7 @@ private struct SidebarTile: View {
         .help(kind == .pick
               ? (on ? "Picked: click to unflag it (U)" : "Pick (P)")
               : (on ? "Rejected: click to unflag it (U)"
-                    : "Reject (X): left out of \(pasteName) to Selected and Export Selected, never deleted"))
+                    : "Reject (X): left out of \(pasteName) to Selected and Export Selected. Its file stays until you choose Delete Rejected."))
     }
 
     @ViewBuilder
@@ -420,6 +420,45 @@ private struct SidebarTile: View {
                     .opacity(selected ? 1 : 0))
         } else {
             shape.fill(.quaternary).padding(2)
+        }
+    }
+}
+
+/// Asks before the folder's rejects go to the Trash (`RejectedPlan`), and says
+/// afterwards which could not be moved.
+enum RejectPanels {
+    /// `delete` moves them and returns what could not be, each with why.
+    @MainActor static func confirmDelete(in browser: FolderBrowser, exporting: Bool = false,
+                                         delete: @escaping (RejectedPlan) async -> [String]) {
+        guard browser.deleting == 0 else { return }
+        let noun = browser.kind.noun
+        let alert = NSAlert()
+        if exporting || browser.batch != nil {
+            alert.messageText = "An export is under way"
+            alert.informativeText = "Delete the rejected \(noun)s once it has finished, or stop it first."
+            alert.runModal()
+            return
+        }
+        let plan = browser.rejectedPlan
+        (alert.messageText, alert.informativeText) = plan.question(noun)
+        guard !plan.isEmpty else {
+            alert.runModal()
+            return
+        }
+        alert.addButton(withTitle: plan.files.isEmpty ? "Delete" : "Move to Trash")
+        alert.addButton(withTitle: "Cancel")
+        alert.buttons.first?.hasDestructiveAction = true
+        guard alert.runModal() == .alertFirstButtonReturn else { return }
+        Task {
+            let failed = await delete(plan)
+            guard !failed.isEmpty else { return }
+            let alert = NSAlert()
+            alert.alertStyle = .warning
+            alert.messageText = failed.count == 1 ? "One \(noun) could not be moved to the Trash"
+                                                  : "\(failed.count) \(noun)s could not be moved to the Trash"
+            alert.informativeText = failed.prefix(5).joined(separator: "\n") + (failed.count > 5 ? "\n…" : "")
+                + "\n\nNothing was deleted in their place: they are still in the folder, and still rejected."
+            alert.runModal()
         }
     }
 }

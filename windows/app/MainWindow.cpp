@@ -6,6 +6,7 @@
 #include "Icons.h"
 #include "Document.h"
 #include "Duplicates.h"
+#include "ExportButton.h"
 #include "Exporter.h"
 #include "FolderGrid.h"
 #include "FolderSidebar.h"
@@ -157,6 +158,7 @@ QWidget *MainWindow::sidebarFor(FolderSidebar *sidebar, bool motion)
     connect(sidebar, &FolderSidebar::openFolderRequested, this, &MainWindow::openFolderDialog);
     connect(sidebar, &FolderSidebar::exportSelectedRequested, this, &MainWindow::exportSelectedDialog);
     connect(sidebar, &FolderSidebar::gridRequested, this, [this] { setGridShown(true); });
+    connect(sidebar, &FolderSidebar::deleteRejectedRequested, this, &MainWindow::deleteRejected);
     if (motion)
         return box;
     connect(sidebar, &FolderSidebar::openRequested, this, [this](const QString &path) { m_doc.open(path); });
@@ -165,7 +167,6 @@ QWidget *MainWindow::sidebarFor(FolderSidebar *sidebar, bool motion)
     connect(sidebar, &FolderSidebar::flagPathRequested, this,
             [this](const QString &path, std::optional<ImageLibrary::Flag> f) { m_doc.flagPaths({path}, f); });
     connect(sidebar, &FolderSidebar::pasteToSelectedRequested, this, [this] { m_doc.pasteSettingsToSelected(); });
-    connect(sidebar, &FolderSidebar::cancelBatchRequested, this, [this] { m_doc.cancelBatch(); });
     connect(sidebar, &FolderSidebar::stepRequested, this, [this](int offset) { m_doc.showNeighbour(offset); });
     connect(sidebar, &FolderSidebar::duplicateRequested, this,
             [this](const std::vector<QString> &paths) { m_doc.duplicate(paths); });
@@ -204,6 +205,7 @@ QWidget *MainWindow::buildStills()
             [this](const QString &path, std::optional<ImageLibrary::Flag> f) { m_doc.flagPaths({path}, f); });
     connect(m_stillsGrid, &FolderGrid::duplicateRequested, this,
             [this](const std::vector<QString> &paths) { m_doc.duplicate(paths); });
+    connect(m_stillsGrid, &FolderGrid::deleteRejectedRequested, this, &MainWindow::deleteRejected);
     m_stillsStack = new QStackedWidget;
     m_stillsStack->addWidget(page);
     m_stillsStack->addWidget(m_stillsGrid);
@@ -243,6 +245,7 @@ QWidget *MainWindow::buildMotion()
             [this](const QString &path, std::optional<ImageLibrary::Flag> f) { m_motion.flagPaths({path}, f); });
     connect(m_motionGrid, &FolderGrid::duplicateRequested, this,
             [this](const std::vector<QString> &paths) { m_motion.duplicate(paths); });
+    connect(m_motionGrid, &FolderGrid::deleteRejectedRequested, this, &MainWindow::deleteRejected);
     m_motionStack = new QStackedWidget;
     m_motionStack->addWidget(page);
     m_motionStack->addWidget(m_motionGrid);
@@ -252,7 +255,6 @@ QWidget *MainWindow::buildMotion()
 MotionInspector *MainWindow::makeMotionInspector()
 {
     auto *inspector = new MotionInspector(m_motion);
-    connect(inspector, &MotionInspector::exportRequested, this, &MainWindow::exportDialog);
     connect(inspector, &MotionInspector::exportLUTRequested, this, &MainWindow::exportLUTDialog);
     return inspector;
 }
@@ -266,7 +268,6 @@ QWidget *MainWindow::makeMotionSidebar()
     connect(sidebar, &FolderSidebar::flagPathRequested, this,
             [this](const QString &path, std::optional<ImageLibrary::Flag> f) { m_motion.flagPaths({path}, f); });
     connect(sidebar, &FolderSidebar::pasteToSelectedRequested, this, [this] { m_motion.pasteLookToSelected(); });
-    connect(sidebar, &FolderSidebar::cancelBatchRequested, this, [this] { m_motion.cancelExport(); });
     connect(sidebar, &FolderSidebar::stepRequested, this, [this](int offset) { m_motion.showNeighbour(offset); });
     connect(sidebar, &FolderSidebar::duplicateRequested, this,
             [this](const std::vector<QString> &paths) { m_motion.duplicate(paths); });
@@ -351,8 +352,8 @@ MainWindow::MainWindow(Document &document, MotionDocument &motion, QWidget *pare
     // both act on the half on screen
     m_openFolder = menuAction(file, QStringLiteral("Open &Folder…"), QKeySequence(Qt::CTRL | Qt::SHIFT | Qt::Key_O),
                               this, [this] { openFolderDialog(); });
-    m_exportMenu = menuAction(file, QStringLiteral("&Export…"), QKeySequence(Qt::CTRL | Qt::Key_E), this,
-                             [this] { exportDialog(); });
+    m_exportMenu = menuAction(file, QStringLiteral("&Export This Picture…"), QKeySequence(Qt::CTRL | Qt::Key_E), this,
+                             [this] { exportThis(); });
     m_exportSelected = menuAction(file, QStringLiteral("Export &Selected…"),
                                   QKeySequence(Qt::CTRL | Qt::SHIFT | Qt::Key_E), this, [this] { exportSelectedDialog(); });
     m_exportLUT = menuAction(file, QStringLiteral("Export &LUT…"), {}, this, [this] { exportLUTDialog(); });
@@ -637,7 +638,7 @@ MainWindow::MainWindow(Document &document, MotionDocument &motion, QWidget *pare
     side = rightSide;
 
     m_copy->setToolTip(QStringLiteral("Copy Settings (Ctrl+Shift+C): this image's film, paper, filter, every slider "
-                                      "and auto, and white balance, to paste onto another."));
+                                      "and auto, the border and white balance, to paste onto another."));
     // Motion's own, on the same keys: only one of each pair is ever enabled
     m_copyLook = new QAction(QStringLiteral("Copy Look"), this);
     connect(m_copyLook, &QAction::triggered, this, [this] { m_motion.copyLook(); });
@@ -708,9 +709,17 @@ MainWindow::MainWindow(Document &document, MotionDocument &motion, QWidget *pare
     m_stillsBar = {settingsGroup, viewGroup, place(m_format), place(m_size)};
     m_motionBar = {lookGroup, logGroup, place(m_codec), place(m_compression)};
 
-    m_export = new QAction(QStringLiteral("Export"), this);
-    connect(m_export, &QAction::triggered, this, [this] { exportDialog(); });
-    place(group({button(m_export, icons::Icon::Export)}));
+    m_export = new ExportButton;
+    connect(m_export, &ExportButton::exportRequested, this, &MainWindow::exportWhatIsSelected);
+    connect(m_export, &ExportButton::exportThisRequested, this, &MainWindow::exportThis);
+    connect(m_export, &ExportButton::stopRequested, this, [this] {
+        if (m_mode == Mode::Motion)
+            m_motion.cancelExport();
+        else
+            m_doc.cancelBatch();
+    });
+    place(m_export);
+    m_export->putBadgeOver(bar);
 
     const int saved = appSettings().value("canvasBackground", 0).toInt();
     m_surround->button(std::clamp(saved, 0, 2))->setChecked(true);
@@ -721,6 +730,17 @@ MainWindow::MainWindow(Document &document, MotionDocument &motion, QWidget *pare
         rebuildPresets();
     });
     connect(&m_motion, &MotionDocument::changed, this, &MainWindow::refresh);
+    // what Export would write, and how far an export is
+    for (FolderBrowser *browser : {&m_doc.browser(), &m_motion.browser()}) {
+        connect(browser, &FolderBrowser::selectionChanged, this, &MainWindow::refreshExport);
+        connect(browser, &FolderBrowser::rowsChanged, this, &MainWindow::refreshExport);
+        connect(browser, &FolderBrowser::listChanged, this, &MainWindow::refreshExport);
+        connect(browser, &FolderBrowser::stateChanged, this, &MainWindow::refreshExport);
+    }
+    connect(&m_motion, &MotionDocument::statusChanged, this, [this] {
+        if (m_motion.isExporting())
+            refreshExport();
+    });
     setMode(appSettings().value("mode").toString() == QStringLiteral("Motion") ? Mode::Motion : Mode::Stills);
     setSidebarShown(appSettings().value("showSidebar", true).toBool());
     rebuildPresets();
@@ -737,6 +757,7 @@ void MainWindow::setGridShown(bool on)
     stack->setCurrentIndex(on ? 1 : 0);
     if (m_gridAction)
         m_gridAction->setChecked(on);
+    refreshExport();
     if (on)
         grid(m_mode)->list()->setFocus();
 }
@@ -768,6 +789,7 @@ void MainWindow::setMode(Mode mode)
     for (QAction *a : {m_turnLeft, m_turnRight})
         a->setEnabled(!motion);
     m_exportLUT->setVisible(motion);
+    m_exportMenu->setText(motion ? QStringLiteral("&Export This Clip…") : QStringLiteral("&Export This Picture…"));
     m_stillsMode->setCheckable(true);
     m_motionMode->setCheckable(true);
     m_stillsMode->setChecked(!motion);
@@ -879,12 +901,7 @@ void MainWindow::refresh()
     m_original->setChecked(m_doc.showOriginal());
     m_hideMaskLines->setEnabled(!motion && m_doc.hasImage());
     m_hideMaskLines->setChecked(m_doc.maskLinesHidden());
-    const bool canExport = motion ? m_motion.clip().has_value() && !m_motion.isExporting() : ready && !m_doc.isExporting();
-    m_export->setEnabled(canExport);
-    m_exportMenu->setEnabled(canExport);
-    m_export->setToolTip(motion ? QStringLiteral("Write the graded clip (Ctrl+E)")
-                                : QStringLiteral("Render at full resolution and write to disk. Waits until the image "
-                                                 "on screen has finished loading."));
+    refreshExport();
     m_logFootage->setChecked(m_motion.showLog());
     m_copyLook->setEnabled(motion && m_motion.canCopyLook());
     m_pasteLook->setEnabled(motion && m_motion.hasCopiedLook() && m_motion.clip().has_value());
@@ -894,6 +911,39 @@ void MainWindow::refresh()
                                 : QStringLiteral("Copy a clip's look first (Ctrl+Shift+C), then paste it onto another."));
     m_codec->setCurrentIndex(m_motion.look().exportSettings.codec == ExportCodec::HEVC10 ? 1 : 0);
     rebuildCompressionMenu();
+}
+
+void MainWindow::refreshExport()
+{
+    if (!m_export)
+        return;
+    const bool motion = m_mode == Mode::Motion;
+    const FolderBrowser &browser = motion ? m_motion.browser() : m_doc.browser();
+    ExportButton::State s;
+    s.clips = motion;
+    s.inGrid = gridShown();
+    s.ready = motion ? m_motion.clip().has_value() && !m_motion.isExporting()
+                     : m_doc.hasImage() && !m_doc.isBusy() && !m_doc.isExporting();
+    s.help = motion ? QStringLiteral("Write the graded clip (Ctrl+E): every frame at full size, with the sound copied "
+                                     "as it is, in the format beside this. With several selected in the sidebar, "
+                                     "Export asks: those, or only this one.")
+                    : QStringLiteral("Print at full resolution and write to disk (Ctrl+E), in the format and at the "
+                                     "size beside this. Waits until the image on screen has finished loading. With "
+                                     "several selected in the sidebar, Export asks: those, or only this one.");
+    s.target = browser.exportTarget(s.inGrid);
+    s.asks = browser.exportAsks(s.inGrid);
+    s.selected = int(browser.selection().size());
+    s.rejects = browser.selectedRejects();
+    s.progress = browser.batch();
+    if (motion) {
+        if (!s.progress)
+            s.progress = m_motion.singleExport();
+        s.part = m_motion.exportProgress().value_or(0);
+    }
+    s.result = browser.result();
+    m_export->setState(s);
+    m_exportMenu->setEnabled(s.inGrid && s.target ? *s.target > 0 && !s.progress : s.ready);
+    m_exportSelected->setEnabled(!s.progress && !browser.selection().empty());
 }
 
 void MainWindow::setSurround(int id)
@@ -947,8 +997,8 @@ void MainWindow::savePresetDialog()
     heading->setFont(h);
     layout->addWidget(heading);
     layout->addWidget(note(QStringLiteral(
-        "Film, paper, print or light table, camera filter, every slider and auto, and white balance, to put on any "
-        "image later. Masks, gradients and the crop stay with their image.")));
+        "Film, paper, print or light table, camera filter, every slider and auto, the border and white balance, to put on "
+        "any image later. Masks, gradients and the crop stay with their image.")));
     auto *name = new QLineEdit;
     const ProfilePack *film = m_doc.filmPack();
     name->setText(film ? QString::fromStdString(film->name) : QString());
@@ -1048,23 +1098,102 @@ bool MainWindow::confirmDeleteDuplicates(const std::vector<QString> &paths)
     return box.clickedButton() == remove;
 }
 
+void MainWindow::deleteRejected()
+{
+    const bool motion = m_mode == Mode::Motion;
+    FolderBrowser &browser = motion ? m_motion.browser() : m_doc.browser();
+    if (browser.deleting() > 0)
+        return;
+    const QString noun = browser.noun();
+    QMessageBox box(this);
+    box.setWindowTitle(QStringLiteral("Delete Rejected"));
+    if (browser.batch() || (motion ? m_motion.isExporting() : m_doc.isExporting())) {
+        box.setIcon(QMessageBox::Information);
+        box.setText(QStringLiteral("An export is under way"));
+        box.setInformativeText(QStringLiteral("Delete the rejected %1s once it has finished, or stop it first.").arg(noun));
+        box.exec();
+        return;
+    }
+    const RejectedPlan plan = browser.rejectedPlan();
+    const auto [title, text] = plan.question(noun);
+    box.setText(title);
+    box.setInformativeText(text);
+    if (plan.isEmpty()) {
+        box.setIcon(QMessageBox::Information);
+        box.exec();
+        return;
+    }
+    box.setIcon(QMessageBox::Warning);
+    QPushButton *go = box.addButton(plan.files.empty() ? QStringLiteral("Delete") : QStringLiteral("Move to Recycle Bin"),
+                                    QMessageBox::DestructiveRole);
+    box.addButton(QMessageBox::Cancel);
+    box.setDefaultButton(QMessageBox::Cancel);
+    box.exec();
+    if (box.clickedButton() != go)
+        return;
+    const auto done = [self = QPointer<MainWindow>(this), noun](const QStringList &failed) {
+        if (!self || failed.isEmpty())
+            return;
+        QMessageBox box(self);
+        box.setIcon(QMessageBox::Warning);
+        box.setWindowTitle(QStringLiteral("Delete Rejected"));
+        box.setText(failed.size() == 1
+                        ? QStringLiteral("One %1 could not be moved to the Recycle Bin").arg(noun)
+                        : QStringLiteral("%1 %2s could not be moved to the Recycle Bin").arg(failed.size()).arg(noun));
+        box.setInformativeText(failed.mid(0, 5).join(QLatin1Char('\n'))
+                               + (failed.size() > 5 ? QStringLiteral("\n…") : QString())
+                               + QStringLiteral("\n\nNothing was deleted in their place: they are still in the folder, "
+                                                "and still rejected."));
+        box.exec();
+    };
+    if (motion)
+        m_motion.deleteRejected(plan, done);
+    else
+        m_doc.deleteRejected(plan, done);
+}
+
+void MainWindow::exportWhatIsSelected()
+{
+    const FolderBrowser &browser = m_mode == Mode::Motion ? m_motion.browser() : m_doc.browser();
+    if (browser.exportTarget(gridShown()))
+        exportSelectedDialog();
+    else
+        exportDialog();
+}
+
+void MainWindow::exportThis()
+{
+    if (gridShown())
+        exportWhatIsSelected();
+    else
+        exportDialog();
+}
+
 void MainWindow::exportSelectedDialog()
 {
     const bool motion = m_mode == Mode::Motion;
+    FolderBrowser &browser = motion ? m_motion.browser() : m_doc.browser();
+    if (browser.batch() || (motion && m_motion.isExporting()) || browser.selectedForBatch().empty())
+        return;
     const ExportFormat format = ExportFormat(m_format->currentData().toInt());
     const ExportSize size = exportSize();
     // in the format and at the size Export writes, which the caption says
-    const QString caption = motion ? QStringLiteral("Export the selection to")
-                                   : QStringLiteral("Export the selection as %1%2 to").arg(formatName(format), size.phrase());
-    // in the folder on show, or the person's own (ExportDestination)
-    const QString start = exportStartFolder(motion ? m_motion.browser().folder() : m_doc.browser().folder());
-    const QString folder = QFileDialog::getExistingDirectory(this, caption, start);
+    // and, by film or camera, that each goes into its own sub-folder there
+    const QString kinds = exportSubfolder().kinds();
+    const QString caption = (motion ? QStringLiteral("Export the selection to")
+                                    : QStringLiteral("Export the selection as %1%2 to").arg(formatName(format), size.phrase()))
+                            + (kinds.isEmpty() ? QString() : QStringLiteral(" sub-folders by %1 in").arg(kinds));
+    // in the folder on show or the person's own, or a sub-folder of it
+    // (ExportDestination, ExportSubfolder)
+    const ExportStart start = browser.startExport(browser.folder(), motion ? m_motion.clipPath() : m_doc.filePath(),
+                                                   std::nullopt);
+    const QString folder = QFileDialog::getExistingDirectory(this, caption, start.folder());
     if (folder.isEmpty())
-        return;
+        return start.tidy();
     if (motion)
-        m_motion.exportSelected(folder);
+        m_motion.exportSelected(folder, start);
     else
-        m_doc.exportSelected(folder, format, size.limit());
+        m_doc.exportSelected(folder, format, size.limit(), start);
 }
 
 void MainWindow::rebuildSizeMenu()
@@ -1100,9 +1229,9 @@ void MainWindow::chooseSize(int choice)
         row->addStretch(1);
         layout->addLayout(row);
         auto *note = new QLabel(QStringLiteral(
-            "Export prints the picture at full size, then makes it smaller: its long edge this many pixels, the short "
-            "edge in proportion. A picture smaller than this is exported at its own size, never enlarged. From %1 to "
-            "%2 px.").arg(ExportSize::kFewest).arg(ExportSize::kMost));
+            "Export prints the picture at full size, then makes it smaller: its long edge this many pixels, a border "
+            "counted in, the short edge in proportion. A picture smaller than this is exported at its own size, never "
+            "enlarged. From %1 to %2 px.").arg(ExportSize::kFewest).arg(ExportSize::kMost));
         note->setWordWrap(true);
         note->setMinimumWidth(320);
         layout->addWidget(note);
@@ -1249,13 +1378,18 @@ void MainWindow::exportDialog()
     if (m_mode == Mode::Motion) {
         if (!m_motion.clip() || m_motion.isExporting())
             return;
-        // in the clip's folder, or the person's own (ExportDestination)
-        const QString folder = exportStartFolder(QFileInfo(m_motion.clipPath()).absolutePath());
+        // in the clip's folder or the person's own, or a sub-folder of it
+        // (ExportDestination, ExportSubfolder)
+        const ExportStart start = m_motion.browser().startExport(
+            duplicates::folder(m_motion.clipPath()), m_motion.clipPath(),
+            FolderBrowser::One{m_motion.filmName(), [file = duplicates::file(m_motion.clipPath()), tags = m_motion.clip()->camera] {
+                                   return ExportCamera::ofClip(file, tags);
+                               }});
         QString path = QFileDialog::getSaveFileName(this, QStringLiteral("Export"),
-                                                    QDir(folder).filePath(m_motion.suggestedExportName()),
+                                                    QDir(start.folder()).filePath(m_motion.suggestedExportName()),
                                                     QStringLiteral("QuickTime movie (*.mov)"));
         if (path.isEmpty())
-            return;
+            return start.tidy();
         if (!path.endsWith(QStringLiteral(".mov"), Qt::CaseInsensitive))
             path += QStringLiteral(".mov");
         // the clip itself is never written over
@@ -1263,25 +1397,30 @@ void MainWindow::exportDialog()
             QMessageBox::warning(this, QStringLiteral("Export"),
                                  QStringLiteral("The export would replace the clip it is made from. Choose another "
                                                 "name."));
-            return;
+            return start.tidy();
         }
-        m_motion.exportTo(path);
+        m_motion.exportTo(path, start);
         return;
     }
     if (!m_doc.canExport())
         return;
     const ExportFormat format = ExportFormat(m_format->currentData().toInt());
-    // in the picture's folder, or the person's own (ExportDestination)
-    const QString folder = exportStartFolder(duplicates::folder(m_doc.filePath()));
-    const QString suggested = QDir(folder).filePath(exportFilename() + QLatin1Char('.') + formatExtension(format));
+    // in the picture's folder or the person's own, or a sub-folder of it
+    // (ExportDestination, ExportSubfolder)
+    const ProfilePack *film = m_doc.filmPack();
+    const ExportStart start = m_doc.browser().startExport(
+        duplicates::folder(m_doc.filePath()), m_doc.filePath(),
+        FolderBrowser::One{film ? QString::fromStdString(film->name) : QString(),
+                           [file = duplicates::file(m_doc.filePath())] { return FolderBrowser::pictureCamera(file); }});
+    const QString suggested = QDir(start.folder()).filePath(exportFilename() + QLatin1Char('.') + formatExtension(format));
     const ExportSize size = exportSize();
     // the size in the caption, as the Mac's panel says it
     const QString path = QFileDialog::getSaveFileName(
         this, QStringLiteral("Export as %1%2").arg(formatName(format), size.phrase()), suggested,
         QStringLiteral("%1 (*.%2)").arg(formatName(format), formatExtension(format)));
     if (path.isEmpty())
-        return;
-    m_doc.exportTo(path, format, size.limit());
+        return start.tidy();
+    m_doc.exportTo(path, format, size.limit(), start);
 }
 
 void MainWindow::exportLUTDialog()
@@ -1325,20 +1464,22 @@ void MainWindow::changeEvent(QEvent *e)
 void MainWindow::closeEvent(QCloseEvent *e)
 {
     // an export under way would be lost: say so first
-    if (m_doc.isBatchExporting()
-        && QMessageBox::question(this, QStringLiteral("FLX Film Lab"),
-                                 QStringLiteral("Pictures are still being exported. Quit and stop after the one being "
-                                                "written now?"))
-               != QMessageBox::Yes) {
-        e->ignore();
-        return;
-    }
-    if (m_motion.isExporting()
-        && QMessageBox::question(this, QStringLiteral("FLX Film Lab"),
-                                 QStringLiteral("A clip is still being exported. Quit and cancel it?"))
-               != QMessageBox::Yes) {
-        e->ignore();
-        return;
+    const std::optional<ExportProgress> clips = m_motion.browser().batch();
+    if (const auto question = quitQuestion(m_doc.browser().batch(), clips, !clips && m_motion.isExporting())) {
+        QMessageBox box(this);
+        box.setWindowTitle(QStringLiteral("FLX Film Lab"));
+        box.setIcon(QMessageBox::Warning);
+        box.setText(question->first);
+        box.setInformativeText(question->second);
+        QPushButton *keep = box.addButton(QStringLiteral("Keep Exporting"), QMessageBox::RejectRole);
+        QPushButton *stop = box.addButton(QStringLiteral("Stop and Quit"), QMessageBox::DestructiveRole);
+        box.setDefaultButton(keep);
+        box.setEscapeButton(keep);
+        box.exec();
+        if (box.clickedButton() != stop) {
+            e->ignore();
+            return;
+        }
     }
     appSettings().setValue("windowGeometry", saveGeometry());
     m_doc.prepareToQuit();

@@ -326,6 +326,27 @@ void draw(QPainter &p, Icon which, const QColor &ink)
             for (qreal x : {5.0, 13.0})
                 p.drawRoundedRect(QRectF(x, y, 6, 6), 1.3, 1.3);
         break;
+    case Icon::Bin: {
+        // a bin standing open: a can narrower at its foot, two ribs, its lid
+        // swung up from the left edge with a knob on it
+        QPainterPath can;
+        can.moveTo(5.6, 9.8);
+        can.lineTo(6.9, 19.3);
+        can.quadTo(7.2, 21.4, 9.3, 21.4);
+        can.lineTo(14.7, 21.4);
+        can.quadTo(16.8, 21.4, 17.1, 19.3);
+        can.lineTo(18.4, 9.8);
+        can.closeSubpath();
+        p.drawPath(can);
+        p.drawLine(QPointF(10.1, 13.4), QPointF(10.4, 17.8));
+        p.drawLine(QPointF(13.9, 13.4), QPointF(13.6, 17.8));
+        p.drawLine(QPointF(4.4, 7), QPointF(18.2, 3.3));
+        QPen knob = pen;
+        knob.setWidthF(2.4);
+        p.setPen(knob);
+        p.drawLine(QPointF(10.2, 3.9), QPointF(11.6, 3.5));
+        break;
+    }
     case Icon::UpDown:
         p.drawPolyline(QPolygonF({QPointF(8, 9.6), QPointF(12, 5.6), QPointF(16, 9.6)}));
         p.drawPolyline(QPolygonF({QPointF(8, 14.4), QPointF(12, 18.4), QPointF(16, 14.4)}));
@@ -425,7 +446,8 @@ QImage sheet(int size, qreal scale)
                         Icon::Crop,       Icon::Original,    Icon::Loupe,        Icon::Export,       Icon::Pick,
                         Icon::Picked,     Icon::Reject,      Icon::RotateLeft,   Icon::RotateRight,  Icon::FlipAcross,
                         Icon::FlipUpDown, Icon::Level,       Icon::SwapAspect,   Icon::Gradient,     Icon::Oval,
-                        Icon::Polygon,    Icon::More,        Icon::UpDown,       Icon::Grid};
+                        Icon::Polygon,    Icon::More,        Icon::UpDown,       Icon::Grid,
+                        Icon::Bin};
     const int pad = size / 2;
     int width = pad;
     for (Icon i : all)
